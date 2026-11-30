@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.11.0 – 2026-11-30
+- A picture for everyone in the payment mail:
+  - Linked photos are downloaded once when saved and stored like uploads, so they get the polaroid postcard too. Safety rules: https only, no addresses inside the server's own network (checked at connection time, also after redirects), at most 8 MB and 5 seconds, and the file must really be JPG/JPEG, GIF or PNG (checked on the content; an animated GIF becomes its first frame). Max 10 link downloads per IP per 10 minutes. On failure the person is told why and asked to upload instead; the order is still saved.
+  - Links saved before this version are fetched with the same rules when the payment mail is sent.
+  - No photo: a small post-it picture in the note's colour and handwriting, brown packing tape, saying "Tyvärr valde du inte en bild, så därför kan ingen se dig och du får inget minne" (English mails: "Sorry, you didn't pick a picture, so nobody can see you and you get no keepsake").
+- The container image is built for amd64 only (2.10.3 decision): no more QEMU/arm64 build failures, and faster builds.
+
 ## 2.10.2 – 2026-11-30
 - Postcard caption follows the name: if "date – name" fits on one line it stays one line, otherwise date / name (bold, biggest) / dish on three lines. Hands without a bold weight get a faux-bold name.
 

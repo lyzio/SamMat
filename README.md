@@ -11,7 +11,7 @@ Folk beställer själva utan konto, du får en färdig orderlista till restauran
 
 - **Vem som helst startar en runda** och får en länk att dela och en slumpad 4-siffrig PIN att hantera den med. Flera rundor kan pågå samtidigt.
 - **Ingen inloggning för att beställa**: namn, e-post, rätt, tillval och bortval. Varje beställning blir en lapp på beställningssidan.
-- **Polaroid**: lägg till en bild på din lapp, uppladdad eller som länk. Lappen blir en polaroid med gammal filmkänsla, och den följer med i betalningsmejlet som ett minne, i vykortsformat (hagaki, 100 × 148 mm, 300 dpi) så att den går att skriva ut.
+- **Polaroid**: lägg till en bild på din lapp, uppladdad eller som länk. Lappen blir en polaroid med gammal filmkänsla, och den följer med i betalningsmejlet som ett minne, i vykortsformat (hagaki, 100 × 148 mm, 300 dpi) så att den går att skriva ut. Länkade bilder (JPG, GIF eller PNG) hämtas en gång och sparas som uppladdade. Den som inte valde någon bild får en post-it i mejlet i stället.
 - **Dricka med antal**: dryck läggs till med +/−. På orderlistan samlas den längst ner, eftersom alla hämtar sin dryck själva.
 - **Tillval per rätt**: tillval och bortval kan begränsas till vissa rätter.
 - **Ändra eller avboka själv**: efter beställningen visas en länk som fungerar tills beställningen stänger. Webbläsaren kommer ihåg den.
@@ -36,7 +36,7 @@ Folk beställer själva utan konto, du får en färdig orderlista till restauran
 ## Installera
 
 Kräver Podman eller Docker och en reverse proxy med HTTPS (t.ex. Caddy).
-Imagen byggs automatiskt till `ghcr.io/lyzio/sammat` (amd64 + arm64).
+Imagen byggs automatiskt till `ghcr.io/lyzio/sammat` för amd64 (vanliga Intel/AMD-servrar och molnmaskiner). Behöver du ARM, öppna ett ärende på GitHub.
 
 ```bash
 mkdir -p ~/sammat && cd ~/sammat

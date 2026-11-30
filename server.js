@@ -10,7 +10,10 @@ const fs = require('fs');
 const crypto = require('crypto');
 // sharp is only needed for the mail polaroid; if it can't load on this platform, the mail goes without it
 let renderPolaroid = async () => null;
-try { ({ renderPolaroid } = require('./lib/polaroid')); } catch (e) { console.error('Polaroid i mejl avstängt:', e.message); }
+let renderNoPhoto = async () => null;
+let sharpLib = null;
+try { ({ renderPolaroid, renderNoPhoto } = require('./lib/polaroid')); sharpLib = require('sharp'); } catch (e) { console.error('Polaroid i mejl avstängt:', e.message); }
+const { fetchImage } = require('./lib/fetchimage');
 const Database = require('better-sqlite3');
 const QRCode = require('qrcode');
 const nodemailer = require('nodemailer');
@@ -428,7 +431,38 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 'loopback'); // Caddy on the host
 // Photo upload needs a bigger body (a JPEG the browser has already shrunk); registered before the 20 kB parser
-app.put('/api/order/:token/photo', express.json({ limit: '900kb' }), (req, res) => {
+// A linked image is downloaded once and stored like an upload (v2.11.0). Max 10 downloads per IP per 10 minutes.
+const linkFetches = new Map();
+function linkFetchOk(ip) {
+  const now = Date.now();
+  const list = (linkFetches.get(ip) || []).filter((t) => now - t < 10 * 60 * 1000);
+  if (list.length >= 10) return false;
+  list.push(now); linkFetches.set(ip, list);
+  return true;
+}
+// Any JPEG/GIF/PNG → upright JPEG of at most 900 px (first frame of a GIF)
+async function toStoredJpeg(buf, type) {
+  if (sharpLib) {
+    return sharpLib(buf, { animated: false, limitInputPixels: 50e6 }).rotate()
+      .resize(900, 900, { fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality: 85 }).toBuffer();
+  }
+  if (type === 'jpeg') return buf;
+  throw Object.assign(new Error('no converter'), { code: 'type' });
+}
+function fetchErrorText(req, code) {
+  const base = T(req, 'Kunde inte hämta bilden', "Couldn't fetch the image");
+  const why = {
+    type: T(req, ' – bara JPG, GIF eller PNG fungerar.', ' – only JPG, GIF or PNG work.'),
+    toobig: T(req, ' – den är större än 8 MB.', ' – it is larger than 8 MB.'),
+    timeout: T(req, ' – det tog för lång tid.', ' – it took too long.'),
+    https: T(req, ' – länken måste börja med https://.', ' – the link must start with https://.'),
+    url: T(req, ' – länken ser inte ut som en webbadress.', " – the link doesn't look like a web address."),
+    blocked: T(req, ' – den adressen är inte tillåten.', ' – that address is not allowed.')
+  }[code] || '.';
+  return `${base}${why} ${T(req, 'Ladda upp den i stället.', 'Upload it instead.')}`;
+}
+
+app.put('/api/order/:token/photo', express.json({ limit: '900kb' }), async (req, res) => {
   if (!PHOTOS) return res.status(404).json({ error: T(req, 'Bilder är avstängda.', 'Photos are turned off.') });
   const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
   const r = o && db.prepare('SELECT * FROM rounds WHERE id = ?').get(o.round_id);
@@ -445,11 +479,15 @@ app.put('/api/order/:token/photo', express.json({ limit: '900kb' }), (req, res) 
     photo = crypto.randomBytes(16).toString('hex') + '.jpg';
     fs.writeFileSync(path.join(PHOTO_DIR, photo), buf, { mode: 0o600 });
   } else if (typeof b.url === 'string' && b.url.trim()) {
-    const url = b.url.trim();
-    let ok = false;
-    try { const u = new URL(url); ok = u.protocol === 'https:' && !u.username && !u.password && url.length <= 500; } catch {}
-    if (!ok) return res.status(400).json({ error: T(req, 'Länken måste börja med https://.', 'The link must start with https://.') });
-    photo = url;
+    if (!linkFetchOk(req.ip)) return res.status(429).json({ error: T(req, 'För många bildlänkar på kort tid. Vänta en stund.', 'Too many image links in a short time. Please wait a moment.') });
+    try {
+      const img = await fetchImage(b.url.trim());
+      const jpeg = await toStoredJpeg(img.buffer, img.type);
+      photo = crypto.randomBytes(16).toString('hex') + '.jpg';
+      fs.writeFileSync(path.join(PHOTO_DIR, photo), jpeg, { mode: 0o600 });
+    } catch (e) {
+      return res.status(400).json({ error: fetchErrorText(req, e.code), code: e.code || 'http' });
+    }
   }
   dropPhoto(o.photo);
   db.prepare('UPDATE orders SET photo = ?, updated_at = ? WHERE id = ?').run(photo, new Date().toISOString(), o.id);
@@ -1242,9 +1280,23 @@ async function payMail(o, r, extra, isReminder = false) {
   const changedTxt = M(L, `Justerat efter kvittot – menypriset var ${o.total_price} kr.`, `Adjusted to the receipt – the menu price was ${o.total_price} kr.`);
   const qrPng = await QRCode.toBuffer(sw.qrText, { type: 'png', width: 360, margin: 2, errorCorrectionLevel: 'M' });
   // A keepsake: the order's polaroid, if they uploaded a photo
-  const polaroid = PHOTOS && o.photo && PHOTO_FILE.test(o.photo) && fs.existsSync(path.join(PHOTO_DIR, o.photo))
-    ? await renderPolaroid({ file: path.join(PHOTO_DIR, o.photo), nr: o.nr, name: o.customer_name, dish: o.item_name,
+  // Keepsake: the polaroid postcard if there is a photo; otherwise the "no keepsake" post-it (v2.11.0)
+  let photoSource = null;
+  if (PHOTOS && o.photo) {
+    if (PHOTO_FILE.test(o.photo)) {
+      const f = path.join(PHOTO_DIR, o.photo);
+      if (fs.existsSync(f)) photoSource = f;
+    } else {
+      // A link saved before 2.11.0: fetched now, with the same rules, and not kept
+      try { photoSource = (await fetchImage(o.photo)).buffer; } catch (e) { console.error(`Bildlänk #${o.nr}:`, e.code || e.message); }
+    }
+  }
+  const polaroid = photoSource
+    ? await renderPolaroid({ file: photoSource, nr: o.nr, name: o.customer_name, dish: o.item_name,
       date: new Date(r.event_date + 'T12:00:00Z').toLocaleDateString(locOf(L), { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) }) : null;
+  const noPhotoText = M(L, 'Tyvärr valde du inte en bild, så därför kan ingen se dig och du får inget minne',
+    "Sorry, you didn't pick a picture, so nobody can see you and you get no keepsake");
+  const noPhoto = PHOTOS && !polaroid ? await renderNoPhoto({ nr: o.nr, name: o.customer_name, text: noPhotoText }) : null;
   const text = [
     M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
     ...(isReminder ? [M(L, 'Påminnelse: vi har inte fått din betalning än.', "Reminder: we haven't received your payment yet."), ''] : []),
@@ -1278,12 +1330,15 @@ async function payMail(o, r, extra, isReminder = false) {
     <p style="margin:14px 0 0">${M(L, 'Tack!', 'Thanks!')}</p>
     ${polaroid ? `<div style="margin:26px 0 0;text-align:center">
       <img src="cid:polaroid" width="240" height="355" alt="${escHtml(M(L, 'Din polaroid', 'Your polaroid'))}" style="display:inline-block;border:0;width:240px;max-width:100%;height:auto;box-shadow:0 4px 14px rgba(0,0,0,.18)">
-      <div style="color:#5b6570;font-size:13px;margin-top:8px">${M(L, 'Ett minne av lunchen 📸 – bilden är i vykortsformat (hagaki, 100 × 148 mm) och bifogad, så du kan skriva ut den.', 'A keepsake from lunch 📸 – the picture is postcard size (hagaki, 100 × 148 mm) and attached, so you can print it.')}</div></div>` : ''}`, L);
+      <div style="color:#5b6570;font-size:13px;margin-top:8px">${M(L, 'Ett minne av lunchen 📸 – bilden är i vykortsformat (hagaki, 100 × 148 mm) och bifogad, så du kan skriva ut den.', 'A keepsake from lunch 📸 – the picture is postcard size (hagaki, 100 × 148 mm) and attached, so you can print it.')}</div></div>` : ''}
+    ${noPhoto ? `<div style="margin:26px 0 0;text-align:center">
+      <img src="cid:nophoto" width="220" alt="${escHtml(noPhotoText)}" style="display:inline-block;border:0;width:220px;max-width:100%;height:auto"></div>` : ''}`, L);
   return {
     subject, text, html,
     attachments: [
       { filename: 'swish-qr.png', content: qrPng, contentType: 'image/png', cid: 'swishqr', contentDisposition: 'inline' },
-      ...(polaroid ? [{ filename: `sammat-${r.event_date}-${o.nr}.jpg`, content: polaroid, contentType: 'image/jpeg', cid: 'polaroid', contentDisposition: 'inline' }] : [])
+      ...(polaroid ? [{ filename: `sammat-${r.event_date}-${o.nr}.jpg`, content: polaroid, contentType: 'image/jpeg', cid: 'polaroid', contentDisposition: 'inline' }] : []),
+      ...(noPhoto ? [{ filename: 'ingen-bild.png', content: noPhoto, contentType: 'image/png', cid: 'nophoto', contentDisposition: 'inline' }] : [])
     ]
   };
 }
