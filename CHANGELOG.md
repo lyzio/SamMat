@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.10.2 – 2026-11-30
+- Postcard caption follows the name: if "date – name" fits on one line it stays one line, otherwise date / name (bold, biggest) / dish on three lines. Hands without a bold weight get a faux-bold name.
+
 ## 2.10.1 – 2026-11-30
 - The polaroid in the payment mail is now a printable postcard: hagaki size, 100 × 148 mm at 300 dpi (1181 × 1748 px). The caption is "date – name" with only the dish below it (no add-ons or removals), and each line shrinks to fit on one row.
 
