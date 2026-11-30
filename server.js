@@ -1243,7 +1243,8 @@ async function payMail(o, r, extra, isReminder = false) {
   const qrPng = await QRCode.toBuffer(sw.qrText, { type: 'png', width: 360, margin: 2, errorCorrectionLevel: 'M' });
   // A keepsake: the order's polaroid, if they uploaded a photo
   const polaroid = PHOTOS && o.photo && PHOTO_FILE.test(o.photo) && fs.existsSync(path.join(PHOTO_DIR, o.photo))
-    ? await renderPolaroid({ file: path.join(PHOTO_DIR, o.photo), nr: o.nr, name: o.customer_name, item: orderTextFull(o) }) : null;
+    ? await renderPolaroid({ file: path.join(PHOTO_DIR, o.photo), nr: o.nr, name: o.customer_name, dish: o.item_name,
+      date: new Date(r.event_date + 'T12:00:00Z').toLocaleDateString(locOf(L), { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) }) : null;
   const text = [
     M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
     ...(isReminder ? [M(L, 'Påminnelse: vi har inte fått din betalning än.', "Reminder: we haven't received your payment yet."), ''] : []),
@@ -1276,13 +1277,13 @@ async function payMail(o, r, extra, isReminder = false) {
     ${extraHtml(extra)}
     <p style="margin:14px 0 0">${M(L, 'Tack!', 'Thanks!')}</p>
     ${polaroid ? `<div style="margin:26px 0 0;text-align:center">
-      <img src="cid:polaroid" width="270" alt="${escHtml(M(L, 'Din polaroid', 'Your polaroid'))}" style="display:inline-block;border:0;width:270px;max-width:100%;height:auto">
-      <div style="color:#5b6570;font-size:13px;margin-top:2px">${M(L, 'Ett minne av lunchen', 'A keepsake from lunch')} 📸</div></div>` : ''}`, L);
+      <img src="cid:polaroid" width="240" height="355" alt="${escHtml(M(L, 'Din polaroid', 'Your polaroid'))}" style="display:inline-block;border:0;width:240px;max-width:100%;height:auto;box-shadow:0 4px 14px rgba(0,0,0,.18)">
+      <div style="color:#5b6570;font-size:13px;margin-top:8px">${M(L, 'Ett minne av lunchen 📸 – bilden är i vykortsformat (hagaki, 100 × 148 mm) och bifogad, så du kan skriva ut den.', 'A keepsake from lunch 📸 – the picture is postcard size (hagaki, 100 × 148 mm) and attached, so you can print it.')}</div></div>` : ''}`, L);
   return {
     subject, text, html,
     attachments: [
       { filename: 'swish-qr.png', content: qrPng, contentType: 'image/png', cid: 'swishqr', contentDisposition: 'inline' },
-      ...(polaroid ? [{ filename: `polaroid-${o.nr}.jpg`, content: polaroid, contentType: 'image/jpeg', cid: 'polaroid', contentDisposition: 'inline' }] : [])
+      ...(polaroid ? [{ filename: `sammat-${r.event_date}-${o.nr}.jpg`, content: polaroid, contentType: 'image/jpeg', cid: 'polaroid', contentDisposition: 'inline' }] : [])
     ]
   };
 }

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.10.1 – 2026-11-30
+- The polaroid in the payment mail is now a printable postcard: hagaki size, 100 × 148 mm at 300 dpi (1181 × 1748 px). The caption is "date – name" with only the dish below it (no add-ons or removals), and each line shrinks to fit on one row.
+
 ## 2.10.0 – 2026-11-27
 - Companies can have e-mail domains (e.g. `acme.se, acme.com`). In that company's rounds only those addresses (and subdomains) can order or save changes. Empty = anyone. The order form shows which domains apply.
 
