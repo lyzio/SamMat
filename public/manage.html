@@ -377,8 +377,10 @@
               <div id="setErr"></div>
               <button type="submit" style="margin-top:8px">${L('Spara', 'Save')}</button>
             </form>
+            <div id="trBox"></div>
           </details>
         </div>`;
+      renderTranslations();
       document.getElementById('setForm').onsubmit = act(async (e) => {
         e.preventDefault();
         const $ = (id) => document.getElementById(id);
@@ -407,6 +409,22 @@
         }
         await fetchData();
         renderAll();
+      });
+    }
+
+    // Both languages of the round texts, with manual corrections (only when translation is switched on)
+    async function renderTranslations() {
+      let t;
+      try { t = await api(`${base}/translations`); } catch { return; }
+      const box = document.getElementById('trBox');
+      if (!box || !t.on || !t.rows.length) return;
+      const label = { name: L('Namn på rundan', 'Name of the round'), shared_label: L('Gemensam kostnad', 'Shared cost') };
+      box.innerHTML = `<h3>${L('Översättningar', 'Translations')}</h3>
+        <p class="muted" style="font-size:.82rem">${L('Rätta här om maskinen gissat fel. Töm fältet för att översätta om. Beställningslistan visar alltid originalet.', 'Correct the machine here. Empty a field to translate it again. The order list always shows the original.')}</p>
+        ${t.rows.map((x) => `<label>${label[x.field]}: ${esc(x.source)}</label><div class="row" style="margin:0">
+          ${['sv', 'en'].map((l) => `<div><input type="text" maxlength="80" data-tr="${x.field}" data-lang="${l}" value="${esc(x[l])}" placeholder="${l.toUpperCase()}" aria-label="${l.toUpperCase()}" /></div>`).join('')}</div>`).join('')}`;
+      box.querySelectorAll('[data-tr]').forEach((i) => {
+        i.onchange = act(async () => { await api(`${base}/translations`, 'PUT', { field: i.dataset.tr, lang: i.dataset.lang, value: i.value.trim() }); });
       });
     }
 

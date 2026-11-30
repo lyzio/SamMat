@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.13.0 – 2026-11-30
+- Optional translation (sv <-> en) of menu texts, place notes, round names, shared-cost labels and the organiser's extra line in mails. Off by default; set `TRANSLATE_PROVIDER` (`libretranslate` or `deepl`), `TRANSLATE_URL` and `TRANSLATE_KEY`. Texts are translated once when saved. Pages and mails use the viewer's language, with a small "auto-translated" note on pages. The admin and the organiser can correct translations, and "Translate all now" fills in existing menus. Names, e-mails and what orderers type are never sent; the restaurant's order list shows the original.
+
 ## 2.12.0 – 2026-11-30
 - Confirm the order by e-mail, on by default (`VERIFY_ORDERS=0` turns it off; always off without SMTP). The mail has Confirm and Cancel, and nothing changes until a button is pressed on the page. Until confirmed, the order is not shown on the page, is not in the order list, gets no share of the shared cost and no food or payment mails. With "pay when ordering", Swish details come after confirming. "Send again" button; a changed address must be confirmed again. The organiser sees unconfirmed orders and can approve or remove them, also after closing. Orders from before the upgrade count as confirmed.
 - A required checkbox about rights, consent and content when adding a picture (upload or link), also enforced by the server.

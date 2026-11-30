@@ -68,6 +68,8 @@ Peka din reverse proxy på `127.0.0.1:8102`. Gå sedan till `/admin`, logga in m
 | `CREATE_PIN` | Kräv en PIN för att starta en runda (tomt = vem som helst kan). Den frågas efter först, innan formuläret. 4–8 siffror ger en ruta per siffra. |
 | `BACKUP_DAYS` | Daglig backup i `data/backups/`, sparas så många dagar (standard 7, 0 = av). |
 | `FLOW_TENANT_ID`, `FLOW_CLIENT_ID`, `FLOW_CLIENT_SECRET` | Entra-app för Teams Workflows när *Vem som helst* inte är tillåtet. Se *Teams via Workflows*. |
+| `TRANSLATE_PROVIDER` | `none` (standard), `libretranslate` eller `deepl`. Översätter menyer och rundtexter mellan svenska och engelska. Det som beställare skriver översätts aldrig, och beställningslistan visar originalet. |
+| `TRANSLATE_URL`, `TRANSLATE_KEY` | Tjänstens adress (egen LibreTranslate, libretranslate.com eller `https://api-free.deepl.com` / `https://api.deepl.com`) och eventuell API-nyckel. |
 | `VERIFY_ORDERS` | `0` stänger av att beställningen måste bekräftas via mejl (standard på, alltid av utan SMTP). En obekräftad beställning syns inte på sidan eller i orderlistan; arrangören kan godkänna den. |
 | `PHOTOS` | `0` stänger av bilder på lapparna (standard på). Uppladdade bilder sparas i `data/photos/` och raderas med rundan. |
 | `ORDER_LIMIT` | Max antal nya beställningar per IP och 10 minuter (standard 20). |

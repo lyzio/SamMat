@@ -390,3 +390,4 @@ details > summary { padding: 4px 0; }
 }
 .note.postit:hover { transform: perspective(500px) rotate(0deg) rotateX(3deg) scale(1.06); }
 .check[hidden] { display: none; }
+.auto-hint { font-size: .78rem; margin: 10px 0 0; }

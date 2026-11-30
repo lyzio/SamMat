@@ -29,6 +29,7 @@
         ${i.backupDays ? `Servern tar en säkerhetskopia per dygn som sparas i ${i.backupDays} dagar, så en raderad beställning kan finnas kvar i en kopia så länge.` : ''}
         ${i.photos ? `Lägger du till en bild på din lapp syns den för alla med länken till rundan. Uppladdade bilder sparas på servern och raderas när beställningen eller rundan tas bort. Länkar du till en bild hämtar servern en kopia en gång (bara JPG, GIF eller PNG), och den behandlas sedan som en uppladdad bild.` : ''}
         ${i.hookPeople ? `Den här installationen skickar namn, e-post och beställning vidare till en intern tjänst (t.ex. Teams) när maten är här eller beställningen stängs, så att var och en kan få ett personligt meddelande.` : ''}</p>
+      ${i.translate ? `<p>Menyer och rundornas namn översätts automatiskt med ${i.translate === 'deepl' ? 'DeepL' : 'LibreTranslate'}. Dit skickas bara meny- och rundtexter, aldrig namn, e-post eller det du själv skriver i en beställning. Arrangörens extra rad i mejlen översätts också.</p>` : ''}
       <p>Länken för att ändra din beställning fungerar bara för den som har den. Den sparas i din webbläsare så att du hittar den igen.</p>
       <h2>"Kom ihåg min beställning"</h2>
       <p>Bara om du kryssar i rutan. Då sparas, per ställe:</p>
@@ -51,6 +52,7 @@
         ${i.backupDays ? `The server makes one backup a day, kept for ${i.backupDays} days, so a deleted order can remain in a backup that long.` : ''}
         ${i.photos ? `If you add a photo to your note, everyone with the round's link can see it. Uploaded photos are stored on the server and deleted with the order or the round. If you link to a photo, the server fetches a copy once (JPG, GIF or PNG only), and it is then treated like an upload.` : ''}
         ${i.hookPeople ? `This installation passes name, email and order on to an internal service (e.g. Teams) when the food arrives or ordering closes, so each person can get a private message.` : ''}</p>
+      ${i.translate ? `<p>Menus and round names are translated automatically with ${i.translate === 'deepl' ? 'DeepL' : 'LibreTranslate'}. Only menu and round texts are sent there, never names, e-mail addresses or what you type in an order. The organiser's extra line in mails is translated too.</p>` : ''}
       <p>The link to change your order only works for whoever has it. It is saved in your browser so you can find it again.</p>
       <h2>"Remember my order"</h2>
       <p>Only if you tick the box. Then, per place, it stores:</p>

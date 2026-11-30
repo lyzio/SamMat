@@ -58,6 +58,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Shown once per page, only when the page actually has machine-translated text
+function autoHint() {
+  if (document.getElementById('autoHint')) return;
+  const el = document.createElement('p');
+  el.id = 'autoHint';
+  el.className = 'muted center auto-hint';
+  el.textContent = L('Menyn är automatiskt översatt', 'Menu auto-translated');
+  const wrap = document.querySelector('.wrap') || document.body;
+  const foot = wrap.querySelector(':scope > .foot');
+  if (foot) foot.before(el); else wrap.appendChild(el);
+}
+
 class ApiError extends Error {
   constructor(message, status, data) { super(message); this.status = status; this.data = data || {}; }
 }
@@ -67,6 +79,7 @@ async function api(url, method = 'GET', body) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(url, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
   const out = await res.json().catch(() => ({}));
+  if (res.ok && (out.autoTranslated || res.headers.get('x-auto-translated'))) autoHint();
   if (!res.ok) throw new ApiError(out.error || L('Något gick fel.', 'Something went wrong.'), res.status, out);
   return out;
 }

@@ -14,6 +14,7 @@ let renderNoPhoto = async () => null;
 let sharpLib = null;
 try { ({ renderPolaroid, renderNoPhoto } = require('./lib/polaroid')); sharpLib = require('sharp'); } catch (e) { console.error('Polaroid i mejl avstängt:', e.message); }
 const { fetchImage } = require('./lib/fetchimage');
+const { createTranslator } = require('./lib/translate');
 const Database = require('better-sqlite3');
 const QRCode = require('qrcode');
 const nodemailer = require('nodemailer');
@@ -237,6 +238,9 @@ if (!getSetting('hash_salt')) setSetting('hash_salt', crypto.randomBytes(32).toS
 const emailHash = (email) => crypto.createHmac('sha256', getSetting('hash_salt')).update(String(email).trim().toLowerCase()).digest('hex');
 db.exec("UPDATE rounds SET event_date = substr(created_at, 1, 10) WHERE event_date IS NULL");
 
+// ---------- Optional translation of typed texts (v2.13.0) ----------
+const tr = createTranslator(db);
+
 // ---------- Language (sv default, en) ----------
 const langOf = (req) => (String(req.get('x-lang') || '').toLowerCase() === 'en' ? 'en' : 'sv');
 const T = (req, sv, en) => (langOf(req) === 'en' ? en : sv);
@@ -410,6 +414,34 @@ function manageRound(r) {
   };
 }
 
+// ---------- Showing texts in the viewer's language (v2.13.0) ----------
+// Only what the viewer sees. Stored orders, the restaurant's list and everything orderers type stay as written.
+function locRound(r, lang, flags) {
+  if (!tr.on) return r;
+  return { ...r, name: tr.pick('round', r.id, 'name', r.name, lang, flags),
+    shared_label: tr.pick('round', r.id, 'shared_label', r.shared_label, lang, flags),
+    place_note: tr.pick('place', r.place_id, 'note', r.place_note, lang, flags) };
+}
+// A copy of the order with menu texts translated. The orderer's own "removal" text is left untouched.
+function locOrder(o, placeId, lang, flags) {
+  if (!tr.on) return o;
+  const items = new Map(db.prepare('SELECT id, name FROM menu_items WHERE place_id = ?').all(placeId).map((x) => [x.name, x.id]));
+  const opts = new Map(db.prepare('SELECT id, name FROM place_options WHERE place_id = ?').all(placeId).map((x) => [x.name, x.id]));
+  const item = (n) => (items.has(n) ? tr.pick('item', items.get(n), 'name', n, lang, flags) : n);
+  const opt = (n) => (opts.has(n) ? tr.pick('option', opts.get(n), 'name', n, lang, flags) : n);
+  const parts = (s) => (s ? s.split(', ').map(opt).join(', ') : '');
+  let own = '';
+  try { own = JSON.parse(o.selection || '{}').customRemoval || ''; } catch { /* old order */ }
+  let removals = o.removals_text || '';
+  if (own && removals.endsWith(own)) removals = removals.slice(0, -own.length).replace(/, $/, '');
+  else own = '';
+  const extras = JSON.parse(o.extras || '[]').map((x) => ({ ...x, name: item(x.name) }));
+  return { ...o, item_name: item(o.item_name), addons_text: parts(o.addons_text),
+    removals_text: [parts(removals), own].filter(Boolean).join(', '),
+    extras_text: extras.length ? extras.map((x) => `${x.qty}× ${x.name}`).join(', ') : o.extras_text };
+}
+const autoFlag = (flags) => (flags.auto ? { autoTranslated: true } : {});
+
 // ---------- Photos on notes (v2.8) ----------
 const PHOTO_DIR = path.join(path.dirname(DB_PATH), 'photos');
 fs.mkdirSync(PHOTO_DIR, { recursive: true });
@@ -435,6 +467,7 @@ function endRound(id) {
   db.transaction(() => {
     db.prepare('DELETE FROM orders WHERE round_id = ?').run(id);
     db.prepare('DELETE FROM rounds WHERE id = ?').run(id);
+    db.prepare("DELETE FROM translations WHERE kind = 'round' AND ref = ?").run(id);
   })();
   try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch (e) { console.error('checkpoint:', e.message); }
 }
@@ -700,16 +733,21 @@ app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }))
 
 // ---------- Public API ----------
 app.get('/api/places', (req, res) => {
-  res.json(db.prepare(`
+  const flags = {};
+  const list = db.prepare(`
     SELECT p.id, p.name, p.location_id AS locationId, l.name AS locationName, p.phone, p.address, p.url, p.note,
            (SELECT COUNT(*) FROM menu_items m WHERE m.place_id = p.id) AS items
     FROM places p LEFT JOIN locations l ON l.id = p.location_id ORDER BY p.name COLLATE NOCASE
-  `).all().filter((p) => p.items > 0));
+  `).all().filter((p) => p.items > 0).map((p) => ({ ...p, note: tr.pick('place', p.id, 'note', p.note, langOf(req), flags) }));
+  if (flags.auto) res.set('X-Auto-Translated', '1');
+  res.json(list);
 });
 
 app.get('/api/rounds', (req, res) => {
   const rounds = db.prepare(`${ROUND_SELECT} ORDER BY r.event_date, r.is_open DESC, r.created_at DESC`).all();
-  res.json({ mailConfigured, locations: listLocations(), companies: listCompanies(), rounds: rounds.map(publicRound) });
+  const flags = {};
+  const list = rounds.map((r) => publicRound({ ...r, name: tr.pick('round', r.id, 'name', r.name, langOf(req), flags) }));
+  res.json({ mailConfigured, locations: listLocations(), companies: listCompanies(), rounds: list, ...autoFlag(flags) });
 });
 
 const createLog = new Map(); // ip -> [timestamps]
@@ -770,6 +808,7 @@ app.post('/api/rounds', async (req, res) => {
   createLog.set(req.ip, recent);
 
   const r = getRoundById(Number(info.lastInsertRowid));
+  tr.sync({ roundId: r.id });
   grant(req, res, `round:${r.id}`);
   emit('round.created', r);
   if (creatorEmail && mailConfigured) {
@@ -785,7 +824,15 @@ app.get('/api/rounds/:slug', (req, res) => {
   // "board": name + dish only, for the sticky notes behind the form (no e-mail, no price)
   const board = db.prepare(`SELECT nr, customer_name AS name, item_name AS item, photo FROM orders WHERE round_id = ? AND ${LIVE} ORDER BY nr`).all(r.id)
     .map((x) => ({ ...x, photo: PHOTOS ? photoSrc(x.photo) : null }));
-  res.json({ ...publicRound(r), ...menuFor(r.place_id), board, canManage: canManage(req, r) });
+  const flags = {};
+  const lang = langOf(req);
+  const m = menuFor(r.place_id);
+  const items = (list) => list.map((x) => ({ ...x, name: tr.pick('item', x.id, 'name', x.name, lang, flags) }));
+  const opts = (list) => list.map((x) => ({ ...x, name: tr.pick('option', x.id, 'name', x.name, lang, flags) }));
+  const menu = { menu: items(m.menu), drinks: items(m.drinks), addons: opts(m.addons), removals: opts(m.removals) };
+  const names = new Map([...m.menu].map((x, i) => [x.name, menu.menu[i].name]));
+  res.json({ ...publicRound(locRound(r, lang, flags)), ...menu, board: board.map((b) => ({ ...b, item: names.get(b.item) || b.item })),
+    canManage: canManage(req, r), ...autoFlag(flags) });
 });
 
 // Per-IP limit on new orders (spam protection): ORDER_LIMIT per 10 minutes, default 20
@@ -920,21 +967,29 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
   if (VERIFY) verifySent = await sendVerify(orderId);
   else sendPayNow(orderId);
 
+  const flags = {};
+  const lang = langOf(req);
+  const shown = locOrder(db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId), r.place_id, lang, flags);
+  const title = roundTitle(locRound(r, lang, flags));
   res.status(201).json({
+    ...autoFlag(flags),
     nr, editToken: payToken, closeAt: r.close_at, needsVerify: VERIFY, verifySent,
     payMode: r.pay_mode, payToken: r.pay_mode === 'before' && !VERIFY ? payToken : undefined, mailConfigured,
-    customerName: o.customerName, email: o.email, title: roundTitle(r), foodEta: r.food_eta, eventDate: r.event_date,
+    customerName: o.customerName, email: o.email, title, foodEta: r.food_eta, eventDate: r.event_date,
     isToday: r.event_date === todayStr(), reminderAt: r.reminder_sent_at ? null : r.reminder_at, confirm: Boolean(r.confirm),
-    itemName: o.item.name, addonsText: o.addonsText, removalsText: o.removalsText, extrasText: o.extrasText, totalPrice: o.totalPrice
+    itemName: shown.item_name, addonsText: shown.addons_text, removalsText: shown.removals_text, extrasText: shown.extras_text, totalPrice: o.totalPrice
   });
 });
 
 // ---------- Edit / cancel own order (link shown after ordering; works while the round is open) ----------
 const orderByToken = (t) => db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(t, 64));
-function ownOrderView(o, r) {
+function ownOrderView(o, r, lang) {
+  const flags = {};
+  const shown = locOrder(o, r.place_id, lang, flags);
   return {
+    ...autoFlag(flags),
     nr: o.nr, cancelled: Boolean(o.cancelled_at), verified: Boolean(o.verified_at), canEdit: Boolean(r.is_open), closeAt: r.close_at, slug: r.slug,
-    customerName: o.customer_name, email: o.email, text: orderTextFull(o), totalPrice: o.total_price,
+    customerName: o.customer_name, email: o.email, text: orderTextFull(shown), totalPrice: o.total_price,
     selection: o.selection ? JSON.parse(o.selection) : null, creatorName: r.creator_name, photo: photoSrc(o.photo)
   };
 }
@@ -942,7 +997,7 @@ app.get('/api/order/:token', (req, res) => {
   const o = orderByToken(req.params.token);
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte. Rundan kan vara avslutad.', 'Order not found. The round may have ended.') });
-  res.json(ownOrderView(o, r));
+  res.json(ownOrderView(o, r, langOf(req)));
 });
 app.put('/api/order/:token', async (req, res) => {
   const old = orderByToken(req.params.token);
@@ -963,7 +1018,7 @@ app.put('/api/order/:token', async (req, res) => {
     db.prepare('UPDATE orders SET verified_at = NULL, verify_token = ?, verify_mail_count = 0, pay_mail_at = NULL WHERE id = ?').run(newToken(), old.id);
     verifySent = orderRateOk(req) ? await sendVerify(old.id) : false;
   }
-  res.json({ ...ownOrderView(orderByToken(req.params.token), r), verifySent });
+  res.json({ ...ownOrderView(orderByToken(req.params.token), r, langOf(req)), verifySent });
 });
 app.post('/api/order/:token/resend', async (req, res) => {
   const o = orderByToken(req.params.token);
@@ -978,8 +1033,12 @@ app.post('/api/order/:token/resend', async (req, res) => {
 });
 
 // Page behind the link in the confirmation mail. GET only reads: mail scanners open links.
-function verifyView(o, r) {
+function verifyView(order, round, lang) {
+  const flags = {};
+  const r = locRound(round, lang, flags);
+  const o = locOrder(order, round.place_id, lang, flags);
   return {
+    ...autoFlag(flags),
     orderNumber: o.nr, customerName: o.customer_name, title: roundTitle(r), placeName: r.place_name, orderText: orderTextFull(o),
     verified: Boolean(o.verified_at), cancelled: Boolean(o.cancelled_at), canChange: Boolean(r.is_open), creatorName: r.creator_name,
     roundLink: `/r/${r.slug}`, editLink: `/r/${r.slug}/andra/${o.pay_token}`,
@@ -992,7 +1051,7 @@ app.get('/api/verify/:token', (req, res) => {
   const o = orderByVerify(req.params.token);
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: VERIFY_GONE(req) });
-  res.json(verifyView(o, r));
+  res.json(verifyView(o, r, langOf(req)));
 });
 app.post('/api/verify/:token', (req, res) => {
   const o = orderByVerify(req.params.token);
@@ -1005,7 +1064,7 @@ app.post('/api/verify/:token', (req, res) => {
   } else if (req.body.answer === 'no') {
     db.prepare('UPDATE orders SET cancelled_at = ?, confirmed_at = NULL WHERE id = ?').run(new Date().toISOString(), o.id);
   } else return res.status(400).json({ error: 'Okänt svar.' });
-  res.json(verifyView(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id), r));
+  res.json(verifyView(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id), r, langOf(req)));
 });
 app.post('/api/order/:token/cancel', (req, res) => {
   const o = orderByToken(req.params.token);
@@ -1013,7 +1072,7 @@ app.post('/api/order/:token/cancel', (req, res) => {
   if (!o || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte.', 'Order not found.') });
   if (!r.is_open) return res.status(400).json({ error: T(req, `Beställningen är stängd – kontakta ${r.creator_name}.`, `Ordering is closed – contact ${r.creator_name}.`) });
   db.prepare('UPDATE orders SET cancelled_at = ?, confirmed_at = NULL WHERE id = ?').run(new Date().toISOString(), o.id);
-  res.json(ownOrderView(orderByToken(req.params.token), r));
+  res.json(ownOrderView(orderByToken(req.params.token), r, langOf(req)));
 });
 
 // "Same as last time" – needs e-mail AND name, mapped onto the place's current menu
@@ -1030,12 +1089,17 @@ app.post('/api/rounds/:slug/last', (req, res) => {
   if (!item) return res.json({ found: false });
   const pick = (list, names) => list.filter((x) => JSON.parse(names).includes(x.name) && optionFits(x, item.id)).map((x) => x.id);
   const favExtras = JSON.parse(f.extras || '[]').map((e) => ({ d: drinks.find((x) => x.name === e.name), qty: e.qty })).filter((e) => e.d);
+  const flags = {};
+  const shown = locOrder({ item_name: f.item_name, addons_text: JSON.parse(f.addons).join(', '),
+    removals_text: [...JSON.parse(f.removals), ...(f.custom ? [f.custom] : [])].join(', '), selection: JSON.stringify({ customRemoval: f.custom }),
+    extras: JSON.stringify(favExtras.map((e) => ({ name: e.d.name, qty: e.qty }))), extras_text: favExtras.map((e) => `${e.qty}× ${e.d.name}`).join(', ') },
+  r.place_id, langOf(req), flags);
   res.json({
-    found: true, itemName: f.item_name, menuItemId: item.id,
+    ...autoFlag(flags),
+    found: true, itemName: shown.item_name, menuItemId: item.id,
     addonIds: pick(addons, f.addons), removalIds: pick(removals, f.removals), custom: f.custom, updatedAt: f.updated_at,
     extras: favExtras.map((e) => ({ id: e.d.id, qty: e.qty })),
-    label: [f.item_name, JSON.parse(f.addons).join(', '), [...JSON.parse(f.removals), ...(f.custom ? [f.custom] : [])].join(', ')].filter(Boolean).join(' - ') +
-      (favExtras.length ? ` + ${favExtras.map((e) => `${e.qty}× ${e.d.name}`).join(', ')}` : '')
+    label: orderTextFull(shown)
   });
 });
 
@@ -1048,7 +1112,7 @@ app.post('/api/forget', (req, res) => {
   res.json({ ok: true, removed: info.changes });
 });
 
-app.get('/api/info', (req, res) => res.json({ favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), verifyOrders: VERIFY, hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
+app.get('/api/info', (req, res) => res.json({ favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), verifyOrders: VERIFY, translate: tr.provider, hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
   createPinDigits: /^\d{4,8}$/.test(CREATE_PIN) ? CREATE_PIN.length : 0 }));
 
 // Check the start-a-round PIN before the form is filled in (same lockout as other PINs)
@@ -1068,18 +1132,26 @@ app.get('/api/pay/:token', async (req, res) => {
   const sw = swishFor(o, r, mo.outstanding);
   let qrSvg = '';
   try { qrSvg = await QRCode.toString(sw.qrText, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }); } catch { /* ignore */ }
+  const flags = {};
+  const rl = locRound(r, langOf(req), flags);
+  const ol = locOrder(o, r.place_id, langOf(req), flags);
   res.json({
-    orderNumber: o.nr, customerName: o.customer_name, placeName: r.place_name, title: roundTitle(r),
-    orderText: orderTextFull(o), amount: sw.amount, estimated: o.total_price, paid: mo.isPaid || o.cancelled_at != null,
-    food: mo.food, share: mo.share, sharedLabel: r.shared_label, alreadyPaid: mo.paid, owed: mo.owed,
+    ...autoFlag(flags),
+    orderNumber: o.nr, customerName: o.customer_name, placeName: r.place_name, title: roundTitle(rl),
+    orderText: orderTextFull(ol), amount: sw.amount, estimated: o.total_price, paid: mo.isPaid || o.cancelled_at != null,
+    food: mo.food, share: mo.share, sharedLabel: rl.shared_label, alreadyPaid: mo.paid, owed: mo.owed,
     swishNumber: r.swish_number, swishMessage: sw.message, swishAppUrl: sw.appUrl, qrSvg
   });
 });
 
 // Confirm / cancel page (link in the reminder). GET only reads; the change needs a POST from the page,
 // so mail scanners that open links can't confirm or cancel anyone.
-function answerView(o, r) {
+function answerView(order, round, lang) {
+  const flags = {};
+  const r = locRound(round, lang, flags);
+  const o = locOrder(order, round.place_id, lang, flags);
   return {
+    ...autoFlag(flags),
     orderNumber: o.nr, customerName: o.customer_name, title: roundTitle(r), placeName: r.place_name,
     eventDate: r.event_date, foodEta: r.food_eta, orderText: orderTextFull(o), editLink: `/r/${r.slug}/andra/${o.pay_token}`,
     confirmed: Boolean(o.confirmed_at), cancelled: Boolean(o.cancelled_at), canChange: Boolean(r.is_open),
@@ -1090,7 +1162,7 @@ app.get('/api/answer/:token', (req, res) => {
   const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: 'Beställningen hittades inte. Rundan kan vara avslutad.' });
-  res.json(answerView(o, r));
+  res.json(answerView(o, r, langOf(req)));
 });
 app.post('/api/answer/:token', (req, res) => {
   const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
@@ -1101,7 +1173,7 @@ app.post('/api/answer/:token', (req, res) => {
   if (req.body.answer === 'yes') db.prepare('UPDATE orders SET confirmed_at = ?, cancelled_at = NULL WHERE id = ?').run(now, o.id);
   else if (req.body.answer === 'no') db.prepare('UPDATE orders SET cancelled_at = ?, confirmed_at = NULL WHERE id = ?').run(now, o.id);
   else return res.status(400).json({ error: 'Okänt svar.' });
-  res.json(answerView(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id), r));
+  res.json(answerView(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id), r, langOf(req)));
 });
 
 // ---------- Round management (round PIN or site admin) ----------
@@ -1183,8 +1255,21 @@ app.patch('/api/rounds/:slug', requireRound, (req, res) => {
     db.prepare(`UPDATE rounds SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), r.id);
   }
   const updated = getRoundById(r.id);
+  if ('name' in b || 'sharedLabel' in b) tr.sync({ roundId: r.id });
   if (r.is_open && !updated.is_open) { onClosed(updated).catch(() => {}); emit('round.closed', updated); }
   res.json({ ok: true, round: manageRound(updated) });
+});
+
+app.get('/api/rounds/:slug/translations', requireRound, (req, res) => {
+  res.json({ on: tr.on, rows: tr.on ? tr.list({ roundId: req.round.id }) : [] });
+});
+app.put('/api/rounds/:slug/translations', requireRound, (req, res) => {
+  const w = tr.on && tr.wanted({ roundId: req.round.id }).find((x) => x.field === req.body.field);
+  if (!w) return res.status(404).json({ error: 'Finns inte.' });
+  const value = clean(req.body.value, 80);
+  if (!tr.correct(w, req.body.lang, value)) return res.status(404).json({ error: 'Finns inte.' });
+  if (!value) tr.sync({ roundId: req.round.id });
+  res.json({ ok: true });
 });
 
 app.post('/api/rounds/:slug/end', requireRound, (req, res) => {
@@ -1323,8 +1408,10 @@ function orderListMail(r, orders) {
   return { subject, text, html };
 }
 
-function reminderMail(o, r) {
-  const L = o.lang || 'sv';
+function reminderMail(order, round) {
+  const L = order.lang || 'sv';
+  const o = locOrder(order, round.place_id, L);
+  const r = locRound(round, L);
   const answer = `${PUBLIC_URL}/svar/${o.pay_token}`;
   const when = r.event_date === todayStr() ? M(L, 'idag', 'today') : dateL(r.event_date, L);
   const subject = `${r.confirm ? M(L, 'Bekräfta: ', 'Confirm: ') : M(L, 'Påminnelse: ', 'Reminder: ')}${roundTitle(r)} ${when}`;
@@ -1353,8 +1440,10 @@ function reminderMail(o, r) {
 }
 
 // Confirm or cancel a new order, like the reminder
-function verifyMail(o, r) {
-  const L = o.lang || 'sv';
+function verifyMail(order, round) {
+  const L = order.lang || 'sv';
+  const o = locOrder(order, round.place_id, L);
+  const r = locRound(round, L);
   const page = `${PUBLIC_URL}/bekrafta/${o.verify_token}`;
   const subject = `${M(L, 'Bekräfta din beställning', 'Confirm your order')}: ${roundTitle(r)}`;
   const info = M(L, 'Beställningen räknas först när du har bekräftat den.', "The order doesn't count until you have confirmed it.");
@@ -1376,8 +1465,11 @@ function verifyMail(o, r) {
   return { subject, text, html };
 }
 
-function foodMail(o, r, extra) {
-  const L = o.lang || 'sv';
+function foodMail(order, round, extraBoth) {
+  const L = order.lang || 'sv';
+  const o = locOrder(order, round.place_id, L);
+  const r = locRound(round, L);
+  const extra = extraBoth[L === 'en' ? 'en' : 'sv'];
   const subject = `${M(L, 'Maten är här!', 'The food is here!')} – ${roundTitle(r)}`;
   const text = [
     M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
@@ -1393,8 +1485,10 @@ function foodMail(o, r, extra) {
   return { subject, text, html };
 }
 
-async function payMail(o, r, extra, isReminder = false) {
-  const L = o.lang || 'sv';
+async function payMail(order, round, extra, isReminder = false) {
+  const L = order.lang || 'sv';
+  const o = locOrder(order, round.place_id, L);
+  const r = locRound(round, L);
   const mo = money(o, sharesFor(r.id));
   const sw = swishFor(o, r, mo.outstanding);
   const payLink = `${PUBLIC_URL}/pay/${o.pay_token}`;
@@ -1504,7 +1598,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
   if (!mailGuard(req, res)) return;
   sendingRounds.add(r.id);
   emit('food.arrived', r, { extra });
-  try { res.json(await sendBatch(ordersOf(r.id), (o) => foodMail(o, r, extra), 'food_mail_at')); } finally { sendingRounds.delete(r.id); }
+  try { const both = await tr.once(extra); res.json(await sendBatch(ordersOf(r.id), (o) => foodMail(o, r, both), 'food_mail_at')); } finally { sendingRounds.delete(r.id); }
 });
 
 app.post('/api/rounds/:slug/mail/pay', requireRound, async (req, res) => {
@@ -1514,7 +1608,8 @@ app.post('/api/rounds/:slug/mail/pay', requireRound, async (req, res) => {
   sendingRounds.add(r.id);
   try {
     const sh = sharesFor(r.id);
-    res.json(await sendBatch(ordersOf(r.id).filter((o) => money(o, sh).outstanding > 0), (o) => payMail(o, r, extra), 'pay_mail_at'));
+    const both = await tr.once(extra);
+    res.json(await sendBatch(ordersOf(r.id).filter((o) => money(o, sh).outstanding > 0), (o) => payMail(o, r, both[o.lang === 'en' ? 'en' : 'sv']), 'pay_mail_at'));
   } finally { sendingRounds.delete(r.id); }
 });
 
@@ -1685,6 +1780,33 @@ function emit(event, r, extra) {
 }
 
 // ---------- Site admin (ADMIN_PIN): places, menus, all rounds ----------
+// New or changed menu texts and place notes are translated after the save
+app.use('/api/admin', (req, res, next) => {
+  if (req.method !== 'GET' && /^\/(places|menu|options)(\/|$)/.test(req.path)) {
+    res.on('finish', () => { if (res.statusCode < 300 && !req.body?.dryRun) tr.sync(); });
+  }
+  next();
+});
+
+// Corrections: both languages for every menu text and place note
+app.get('/api/admin/translations', requireAdmin, (req, res) => {
+  const places = new Map(db.prepare('SELECT id, name FROM places').all().map((p) => [p.id, p.name]));
+  const rows = tr.on ? tr.list().filter((x) => x.kind !== 'round').map((x) => ({ ...x, placeName: places.get(x.placeId) || '' })) : [];
+  const missing = tr.on ? tr.list().filter((x) => x.missing).length : 0;
+  res.json({ on: tr.on, provider: tr.provider, missing, lastError: tr.lastError(), rows });
+});
+app.put('/api/admin/translations', requireAdmin, (req, res) => {
+  const { kind, field, lang } = req.body;
+  const w = tr.on && ['item', 'option', 'place'].includes(kind) && tr.wanted().find((x) => x.kind === kind && x.ref === toInt(req.body.ref) && x.field === field);
+  if (!w) return res.status(404).json({ error: 'Finns inte.' });
+  const value = clean(req.body.value, 300);
+  if (!tr.correct(w, lang, value)) return res.status(404).json({ error: 'Finns inte.' });
+  if (!value) tr.sync({ placeId: w.place_id });
+  res.json({ ok: true });
+});
+app.post('/api/admin/translations/all', requireAdmin, async (req, res) => {
+  res.json(await tr.sync()); // menus and running rounds
+});
 app.post('/api/admin/login', (req, res) => {
   if (!pinOk(req, res, ADMIN_PIN)) return;
   grant(req, res, 'admin');
@@ -2041,6 +2163,7 @@ function autoPurge() {
   const favCut = new Date(Date.now() - FAVORITE_DAYS * 86400000).toISOString();
   const fav = db.prepare('DELETE FROM favorites WHERE updated_at < ?').run(favCut);
   if (fav.changes) console.log(`Rensning: ${fav.changes} sparade beställningar äldre än ${FAVORITE_DAYS} dagar raderade.`);
+  tr.cleanup();
   const now = Date.now();
   for (const [t, s] of sessions) if (s.exp < now) sessions.delete(t);
 }

@@ -41,8 +41,8 @@
         return;
       }
       document.getElementById('logout').hidden = false;
-      el.innerHTML = '<div id="rounds"></div><div id="places"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="mailtest"></div>';
-      renderRounds(); renderPlaces(); renderLocations(); renderCompanies(); renderMailTest(); renderHooks();
+      el.innerHTML = '<div id="rounds"></div><div id="places"></div><div id="translations"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="mailtest"></div>';
+      renderRounds(); renderPlaces(); renderTranslations(); renderLocations(); renderCompanies(); renderMailTest(); renderHooks();
       timer = setInterval(async () => {
         try { data = await api('/api/admin/overview'); renderRounds(); } catch { /* ignore */ }
       }, 15000);
@@ -50,7 +50,42 @@
 
     async function reload() {
       data = await api('/api/admin/overview');
-      renderRounds(); renderPlaces(); renderLocations(); renderCompanies();
+      renderRounds(); renderPlaces(); renderTranslations(); renderLocations(); renderCompanies();
+    }
+
+    // ---------- Translations (only when switched on in .env) ----------
+    async function renderTranslations() {
+      let t;
+      try { t = await api('/api/admin/translations'); } catch { return; }
+      const box = document.getElementById('translations');
+      if (!box || !t.on) return;
+      const open = box.querySelector('details')?.open;
+      const field = (x, l) => `<td><input type="text" maxlength="300" data-i="${t.rows.indexOf(x)}" data-lang="${l}" value="${esc(x[l])}" aria-label="${l.toUpperCase()} ${esc(x.source)}" />
+        ${(l === 'sv' ? x.manualSv : x.manualEn) ? `<div class="muted" style="font-size:.72rem">${L('rättad för hand', 'corrected by hand')}</div>` : ''}</td>`;
+      box.innerHTML = `<div class="card">
+        <h2>${L('Översättningar', 'Translations')} <span class="muted">(${esc(t.provider)})</span></h2>
+        <p class="muted" style="margin-top:0">${t.missing ? L(`${t.missing} texter saknar översättning.`, `${t.missing} texts have no translation.`) : L('Alla texter är översatta.', 'All texts are translated.')}
+          ${t.lastError ? `<br>${L('Senaste fel', 'Last error')}: ${esc(t.lastError)}` : ''}</p>
+        <div class="row"><button type="button" class="secondary" id="trAll" style="flex:0 0 auto">${L('Översätt allt nu', 'Translate all now')}</button>
+          <button type="button" class="secondary" id="trReload" style="flex:0 0 auto">${L('Uppdatera listan', 'Refresh the list')}</button></div>
+        <details ${open ? 'open' : ''} style="margin-top:10px"><summary class="muted">${L('Visa och rätta', 'Show and correct')} (${t.rows.length})</summary>
+          <p class="muted" style="font-size:.82rem">${L('Töm ett fält för att översätta om det.', 'Empty a field to translate it again.')}</p>
+          <div class="table-scroll"><table><thead><tr><th>${L('Original', 'Original')}</th><th>Svenska</th><th>English</th></tr></thead><tbody>
+          ${t.rows.map((x) => `<tr><td>${esc(x.source)}<div class="muted" style="font-size:.75rem">${esc(x.placeName)}</div></td>${field(x, 'sv')}${field(x, 'en')}</tr>`).join('')}
+          </tbody></table></div></details></div>`;
+      document.getElementById('trReload').onclick = renderTranslations;
+      document.getElementById('trAll').onclick = act(async (e) => {
+        e.target.disabled = true;
+        const r = await api('/api/admin/translations/all', 'POST', {});
+        await renderTranslations();
+        alert(L(`${r.done} översatta, ${r.failed} misslyckades.`, `${r.done} translated, ${r.failed} failed.`));
+      });
+      box.querySelectorAll('input[data-i]').forEach((i) => {
+        i.onchange = act(async () => {
+          const x = t.rows[Number(i.dataset.i)];
+          await api('/api/admin/translations', 'PUT', { kind: x.kind, ref: x.ref, field: x.field, lang: i.dataset.lang, value: i.value.trim() });
+        });
+      });
     }
 
     // ---------- Companies ----------

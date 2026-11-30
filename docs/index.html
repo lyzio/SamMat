@@ -205,6 +205,8 @@ networks:
       <tr><td><code>CREATE_PIN</code></td><td>Kräv en PIN för att starta en runda (tomt = vem som helst). Den frågas efter först, innan formuläret. 4–8 siffror ger en ruta per siffra.</td></tr>
       <tr><td><code>BACKUP_DAYS</code></td><td>Daglig backup i <code>data/backups/</code>, sparas så många dagar (standard 7, 0 = av).</td></tr>
       <tr><td><code>FLOW_TENANT_ID</code>, <code>FLOW_CLIENT_ID</code>, <code>FLOW_CLIENT_SECRET</code></td><td>Entra-app för Teams Workflows när "Vem som helst" inte är tillåtet. Se README.</td></tr>
+      <tr><td><code>TRANSLATE_PROVIDER</code></td><td><code>none</code> (standard), <code>libretranslate</code> eller <code>deepl</code>. Översätter menyer och rundtexter mellan svenska och engelska. Det beställare skriver översätts aldrig.</td></tr>
+      <tr><td><code>TRANSLATE_URL</code>, <code>TRANSLATE_KEY</code></td><td>Tjänstens adress och eventuell API-nyckel.</td></tr>
       <tr><td><code>VERIFY_ORDERS</code></td><td><code>0</code> stänger av att beställningen måste bekräftas via mejl (standard på, alltid av utan SMTP). En obekräftad beställning syns inte på sidan eller i orderlistan; arrangören kan godkänna den.</td></tr>
       <tr><td><code>PHOTOS</code></td><td><code>0</code> stänger av bilder på lapparna (standard på). Bilderna sparas i <code>data/photos/</code> och raderas med rundan.</td></tr>
       <tr><td><code>ORDER_LIMIT</code></td><td>Max nya beställningar per IP och 10 minuter (standard 20).</td></tr>
