@@ -23,7 +23,7 @@
       <h1>Vad sparas?</h1>
       <h2>När du beställer</h2>
       <p>Ditt namn, din e-post och vad du beställt sparas i den runda du beställer i. Det används för orderlistan och för mejlen
-        (påminnelse, "maten är här" och betalning). Namn och rätt syns som en lapp på beställningssidan för alla med länken.</p>
+        (${i.verifyOrders ? 'bekräftelse av beställningen, ' : ''}påminnelse, "maten är här" och betalning). Namn och rätt syns som en lapp på beställningssidan för alla med länken${i.verifyOrders ? ', men först när du har bekräftat beställningen via mejlet' : ''}.</p>
       <p>När rundan avslutas raderas allt om den, och rundor raderas automatiskt ${i.purgeDays} dagar efter sitt datum.
         Raderingen skriver över datan i databasfilen, så den ligger inte kvar.
         ${i.backupDays ? `Servern tar en säkerhetskopia per dygn som sparas i ${i.backupDays} dagar, så en raderad beställning kan finnas kvar i en kopia så länge.` : ''}
@@ -45,7 +45,7 @@
       <h1>What is stored?</h1>
       <h2>When you order</h2>
       <p>Your name, your e-mail and what you ordered are stored in the round you order in. They are used for the order list and the mails
-        (reminder, "the food is here" and payment). Your name and dish show as a note on the order page for everyone with the link.</p>
+        (${i.verifyOrders ? 'order confirmation, ' : ''}reminder, "the food is here" and payment). Your name and dish show as a note on the order page for everyone with the link${i.verifyOrders ? ', but only once you have confirmed the order from the e-mail' : ''}.</p>
       <p>When the round ends, everything about it is deleted, and rounds are deleted automatically ${i.purgeDays} days after their date.
         The deletion overwrites the data in the database file, so it doesn't linger.
         ${i.backupDays ? `The server makes one backup a day, kept for ${i.backupDays} days, so a deleted order can remain in a backup that long.` : ''}

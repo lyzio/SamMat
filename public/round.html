@@ -206,6 +206,7 @@
               : L('Ändra och spara, eller avboka.', 'Change and save, or cancel.')}${round.closeAt ? ` ${L('Går att ändra till', 'Can be changed until')} ${esc(whenShort(round.closeAt))}.` : ''}</p>`
             : `<p class="muted">${round.payMode === 'before' ? L('Du swishar direkt när du har beställt.', 'You pay with Swish right after ordering.')
               : L('Du betalar efter maten – du får ett mejl med belopp och Swish.', 'You pay after the food – you get an e-mail with the amount and Swish.')}</p>`}
+        ${ed && !ed.verified && !ed.cancelled ? verifyBoxHtml(ed.email) : ''}
         ${ed ? '' : mineHtml()}
         <form id="f">
           <label for="name">${L('Ditt namn', 'Your name')}</label>
@@ -239,7 +240,10 @@
               </div>
               <input type="url" id="photoUrl" maxlength="500" placeholder="${L('…eller klistra in en länk (https://)', '…or paste a link (https://)')}" style="margin-top:8px" />
             </div>
-          </div>` : ''}
+          </div>
+          <label class="check" id="consentRow" hidden><input type="checkbox" id="photoConsent" />
+            <span>${L('Du ansvarar själv för att du har alla rättigheter till bilden, att de som syns på den har sagt ja, och att den inte är stötande eller olämplig.',
+              'You are responsible for holding all rights to the picture, for having the consent of anyone shown in it, and for making sure it is not offensive or inappropriate.')}</span></label>` : ''}
 
           <label class="check"><input type="checkbox" id="remember" ${store.get('sammat_remember') === '1' ? 'checked' : ''} />
             <span>${L(`Kom ihåg min beställning hos ${esc(round.placeName)} till nästa gång`, `Remember my order at ${esc(round.placeName)} for next time`)}
@@ -254,6 +258,7 @@
 
       renderOptions([]);
       renderDrinks();
+      if (ed) bindResend(editToken);
       document.getElementById('menu').addEventListener('change', () => renderOptions());
       document.getElementById('f').addEventListener('change', total);
       if (ed) applySelection(ed.selection);
@@ -262,9 +267,17 @@
       // ---------- Photo: shrunk in the browser to a small JPEG, or an https link ----------
       let photo = { mode: 'keep' }; // keep | data | url | none
       const hadPhoto = Boolean(ed && ed.photo);
+      const newPhoto = () => photo.mode === 'data' || photo.mode === 'url';
+      const syncConsent = () => {
+        const row = document.getElementById('consentRow');
+        if (!row) return;
+        row.hidden = !newPhoto();
+        if (row.hidden) document.getElementById('photoConsent').checked = false;
+      };
       function showPhoto(src) {
         const prev = document.getElementById('photoPrev');
         if (!prev) return;
+        syncConsent();
         prev.hidden = !src;
         document.getElementById('photoImg').src = src || '';
         document.getElementById('photoClear').hidden = !src;
@@ -314,7 +327,8 @@
       }
       async function savePhoto(token) {
         if (photo.mode === 'keep') return;
-        const body = photo.mode === 'data' ? { data: photo.data } : photo.mode === 'url' ? { url: photo.url } : {};
+        const consent = Boolean(document.getElementById('photoConsent')?.checked);
+        const body = photo.mode === 'data' ? { data: photo.data, consent } : photo.mode === 'url' ? { url: photo.url, consent } : {};
         try { await api(`/api/order/${encodeURIComponent(token)}/photo`, 'PUT', body); }
         catch (ex) { alert(L('Beställningen är sparad, men inte bilden: ', 'The order is saved, but not the photo: ') + ex.message); }
       }
@@ -361,6 +375,10 @@
         const btn = document.getElementById('submit');
         const err = document.getElementById('err');
         err.innerHTML = '';
+        if (newPhoto() && !document.getElementById('photoConsent').checked) {
+          err.innerHTML = `<div class="error">${L('Kryssa i rutan om bilden, eller ta bort bilden.', 'Tick the box about the picture, or remove the picture.')}</div>`;
+          return;
+        }
         btn.disabled = true;
         const body = {
           customerName: document.getElementById('name').value.trim(),
@@ -381,13 +399,15 @@
             await savePhoto(editToken);
             myOrders.add(slug, { token: editToken, nr: editing.nr, text: editing.text });
             renderSaved(editing);
+            if (editing.verifySent === false) alert(L('Bekräftelsemejlet gick inte att skicka. Använd "Skicka igen".', 'The confirmation mail could not be sent. Use "Send again".'));
           } else {
             const o = await api(`/api/rounds/${slug}/orders`, 'POST', body);
             await savePhoto(o.editToken);
             const text = [o.itemName, o.addonsText, o.removalsText].filter(Boolean).join(' - ') + (o.extrasText ? ` + ${o.extrasText}` : '');
             myOrders.add(slug, { token: o.editToken, nr: o.nr, text });
             o.text = text;
-            o.payMode === 'before' ? await renderPayNow(o) : renderDone(o);
+            if (o.needsVerify) renderVerify(o);
+            else o.payMode === 'before' ? await renderPayNow(o) : renderDone(o);
           }
           load();
         } catch (ex) {
@@ -410,6 +430,38 @@
       if (c) c.onclick = () => copyText(c.dataset.copyEdit, c);
       document.getElementById('again').onclick = () => { mode = null; editing = null; history.replaceState(null, '', `/r/${slug}`); location.href = `/r/${slug}`; };
       renderInstall(document.getElementById('install'));
+    }
+
+    // ---------- Waiting for confirmation by mail ----------
+    function verifyBoxHtml(email) {
+      return `<div class="box" id="verifyBox"><strong>${L('Inte bekräftad ännu', 'Not confirmed yet')}</strong>
+        <p style="margin:6px 0">${L(`Klicka på länken i mejlet till <strong>${esc(email)}</strong>. Titta även i skräpposten. Beställningen räknas och syns först när den är bekräftad.`,
+          `Use the link in the mail to <strong>${esc(email)}</strong>. Check your spam folder too. The order only counts and shows once it is confirmed.`)}</p>
+        <button type="button" class="secondary small" id="resend">${L('Skicka igen', 'Send again')}</button></div>`;
+    }
+    function bindResend(token) {
+      const b = document.getElementById('resend');
+      if (b) b.onclick = act(async () => {
+        await api(`/api/order/${encodeURIComponent(token)}/resend`, 'POST', {});
+        b.textContent = L('Skickat ✓', 'Sent ✓');
+        b.disabled = true;
+        setTimeout(() => { b.disabled = false; b.textContent = L('Skicka igen', 'Send again'); }, 60000);
+      });
+    }
+    function renderVerify(o) {
+      mode = 'done';
+      appEl.innerHTML = `
+        <h1>${L('Kolla din mejl', 'Check your e-mail')} ✉️</h1>
+        <p class="muted">${L('Tack', 'Thanks')}, <strong>${esc(o.customerName)}</strong>! ${L('Ditt nummer', 'Your number')}: <strong>#${o.nr}</strong></p>
+        <div class="box"><div>${esc(o.text)}</div><div class="amount">${L('ca', 'approx.')} ${o.totalPrice} kr</div></div>
+        ${o.verifySent ? '' : `<div class="error">${L('Mejlet gick inte att skicka. Prova "Skicka igen" om en minut.', 'The mail could not be sent. Try "Send again" in a minute.')}</div>`}
+        ${verifyBoxHtml(o.email)}
+        ${o.payMode === 'before' ? `<p>${L('Du får Swish-uppgifterna när du har bekräftat.', 'You get the Swish details once you have confirmed.')}</p>` : ''}
+        ${editBoxHtml(o.editToken, o.closeAt)}
+        <button class="secondary full" id="again">${L('Lägg en beställning till', 'Place another order')}</button>
+        <div id="install"></div>`;
+      bindDone();
+      bindResend(o.editToken);
     }
 
     function renderDone(o) {
@@ -437,10 +489,12 @@
       appEl.innerHTML = `
         <h1>${L('Ändringen är sparad', 'Changes saved')} ✓</h1>
         <div class="box"><div><strong>#${o.nr}</strong> ${esc(o.text)}</div><div class="amount">${L('ca', 'approx.')} ${o.totalPrice} kr</div></div>
+        ${!o.verified && !o.cancelled ? verifyBoxHtml(o.email) : ''}
         ${editBoxHtml(editToken, o.closeAt)}
         <button class="secondary full" id="again">${L('Till beställningssidan', 'To the order page')}</button>
         <div id="install"></div>`;
       bindDone();
+      bindResend(editToken);
     }
 
     // Pay before: show amount, QR (desktop) and "Öppna Swish" right away

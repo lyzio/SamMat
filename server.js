@@ -59,6 +59,9 @@ const transporter = mailConfigured
       auth: { user: SMTP.user, pass: SMTP.pass }, pool: true, maxConnections: 2, rateLimit: 10
     })
   : null;
+// v2.12.0: a new order must be accepted from a mail to the given address. Needs mail, so it is off without SMTP.
+const VERIFY = mailConfigured && !/^(0|false|off|no)$/i.test(String(process.env.VERIFY_ORDERS ?? '1').trim());
+console.log(`Mejlbekräftelse av beställningar: ${VERIFY ? 'på' : 'av'}`);
 console.log(mailConfigured ? `Mejl: ${SMTP.host}:${SMTP.port} som ${SMTP.from}` : 'Mejl: ej konfigurerat (SMTP_* / MAIL_FROM saknas)');
 
 // Every mail gets the logo as an inline image (web fonts don't work reliably in mail clients)
@@ -201,6 +204,15 @@ addCols('rounds', [['lang', "TEXT NOT NULL DEFAULT 'sv'"]]); // language of the 
 // v2.6: contact info per place (shown to everyone in a round: phone, address, menu link, note)
 addCols('places', [['phone', "TEXT NOT NULL DEFAULT ''"], ['address', "TEXT NOT NULL DEFAULT ''"], ['url', "TEXT NOT NULL DEFAULT ''"], ['note', "TEXT NOT NULL DEFAULT ''"]]);
 
+// v2.12.0: verified_at = accepted by mail (or approved by the organiser). verify_token is only ever sent by mail:
+// pay_token is known by the orderer's browser, so it must not be able to confirm.
+const hadVerified = db.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'verified_at');
+addCols('orders', [['verified_at', 'TEXT'], ['verify_token', 'TEXT'], ['verify_mail_at', 'TEXT'], ['verify_mail_count', 'INTEGER NOT NULL DEFAULT 0']]);
+if (!hadVerified) db.exec('UPDATE orders SET verified_at = created_at'); // orders from before the upgrade count as confirmed
+if (!VERIFY) db.prepare('UPDATE orders SET verified_at = ? WHERE verified_at IS NULL').run(new Date().toISOString());
+// An order that counts: not cancelled and confirmed
+const LIVE = 'cancelled_at IS NULL AND verified_at IS NOT NULL';
+
 const splitDomains = (s) => String(s || '').split(',').map((d) => d.trim()).filter(Boolean);
 const listCompanies = () => db.prepare('SELECT id, name, domains FROM companies ORDER BY name COLLATE NOCASE').all()
   .map((c) => ({ ...c, domains: splitDomains(c.domains) }));
@@ -238,7 +250,7 @@ const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;
 // Shared cost (e.g. delivery) split equally over active orders in whole kronor; the first orders take the remainder.
 function sharesFor(roundId) {
   const r = db.prepare('SELECT shared_cost FROM rounds WHERE id = ?').get(roundId);
-  const active = db.prepare('SELECT id FROM orders WHERE round_id = ? AND cancelled_at IS NULL ORDER BY nr').all(roundId);
+  const active = db.prepare(`SELECT id FROM orders WHERE round_id = ? AND ${LIVE} ORDER BY nr`).all(roundId);
   const m = new Map();
   const cost = r ? r.shared_cost : 0;
   if (!cost || !active.length) return m;
@@ -250,8 +262,9 @@ function sharesFor(roundId) {
 // food = menu or receipt price; owed = food + share; outstanding = owed - already paid
 function money(o, shares) {
   const food = o.final_price ?? o.total_price;
-  const share = o.cancelled_at ? 0 : (shares.get(o.id) || 0);
-  const owed = o.cancelled_at ? 0 : food + share;
+  const out = o.cancelled_at || !o.verified_at; // cancelled or not yet confirmed: nothing to pay
+  const share = out ? 0 : (shares.get(o.id) || 0);
+  const owed = out ? 0 : food + share;
   const paid = o.paid_amount || 0;
   return { food, share, owed, paid, outstanding: Math.max(0, owed - paid), isPaid: owed > 0 && paid >= owed };
 }
@@ -334,7 +347,7 @@ const ROUND_SELECT = `SELECT r.*, p.name AS place_name, p.location_id, l.name AS
   LEFT JOIN companies co ON co.id = r.company_id`;
 const getRoundBySlug = (slug) => db.prepare(`${ROUND_SELECT} WHERE r.slug = ?`).get(clean(slug, 12).toLowerCase());
 const getRoundById = (id) => db.prepare(`${ROUND_SELECT} WHERE r.id = ?`).get(id);
-const ordersOf = (roundId) => db.prepare('SELECT * FROM orders WHERE round_id = ? AND cancelled_at IS NULL ORDER BY nr').all(roundId);
+const ordersOf = (roundId) => db.prepare(`SELECT * FROM orders WHERE round_id = ? AND ${LIVE} ORDER BY nr`).all(roundId);
 const allOrdersOf = (roundId) => db.prepare('SELECT * FROM orders WHERE round_id = ? ORDER BY nr').all(roundId);
 
 function menuFor(placeId) {
@@ -375,7 +388,7 @@ function publicRound(r) {
     payMode: r.pay_mode === 'before' ? 'before' : 'after',
     sharedCost: r.shared_cost,
     sharedLabel: r.shared_label,
-    orderCount: db.prepare('SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND cancelled_at IS NULL').get(r.id).n,
+    orderCount: db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND ${LIVE}`).get(r.id).n,
     createdAt: r.created_at
   };
 }
@@ -470,6 +483,10 @@ app.put('/api/order/:token/photo', express.json({ limit: '900kb' }), async (req,
   if (!r.is_open) return res.status(400).json({ error: T(req, 'Beställningen är stängd.', 'Ordering is closed.') });
   const b = req.body || {};
   let photo = null;
+  // v2.12.0: a new picture needs the responsibility box ticked (removing one does not)
+  if ((b.data || (typeof b.url === 'string' && b.url.trim())) && b.consent !== true) {
+    return res.status(400).json({ error: T(req, 'Kryssa i att du ansvarar för bilden.', 'Tick the box to take responsibility for the picture.'), code: 'consent' });
+  }
   if (typeof b.data === 'string' && b.data) {
     const m = b.data.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
     const buf = m ? Buffer.from(m[1], 'base64') : null;
@@ -671,6 +688,7 @@ app.get('/r/:slug/admin', page('manage.html'));
 app.get('/r/:slug/andra/:token', page('round.html'));
 app.get('/pay/:token', page('pay.html'));
 app.get('/svar/:token', page('svar.html'));
+app.get('/bekrafta/:token', page('bekrafta.html'));
 app.get('/integritet', page('integritet.html'));
 app.get('/photos/:file', (req, res) => {
   if (!PHOTO_FILE.test(req.params.file)) return res.status(404).end();
@@ -765,7 +783,7 @@ app.get('/api/rounds/:slug', (req, res) => {
   const r = getRoundBySlug(req.params.slug);
   if (!r) return res.status(404).json({ error: 'Sambeställningen finns inte (längre).' });
   // "board": name + dish only, for the sticky notes behind the form (no e-mail, no price)
-  const board = db.prepare('SELECT nr, customer_name AS name, item_name AS item, photo FROM orders WHERE round_id = ? AND cancelled_at IS NULL ORDER BY nr').all(r.id)
+  const board = db.prepare(`SELECT nr, customer_name AS name, item_name AS item, photo FROM orders WHERE round_id = ? AND ${LIVE} ORDER BY nr`).all(r.id)
     .map((x) => ({ ...x, photo: PHOTOS ? photoSrc(x.photo) : null }));
   res.json({ ...publicRound(r), ...menuFor(r.place_id), board, canManage: canManage(req, r) });
 });
@@ -840,7 +858,39 @@ function saveFavorite(r, o, remember) {
   }
 }
 
-app.post('/api/rounds/:slug/orders', (req, res) => {
+// ---------- Confirm the order by mail (v2.12.0) ----------
+const VERIFY_MAX_MAILS = 6; // per order and address
+async function sendVerify(id) {
+  const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  const r = o && getRoundById(o.round_id);
+  if (!o || !r || o.verified_at) return false;
+  db.prepare('UPDATE orders SET verify_mail_at = ?, verify_mail_count = verify_mail_count + 1 WHERE id = ?').run(new Date().toISOString(), o.id);
+  try {
+    await sendMail({ to: o.email, ...verifyMail(o, r) });
+    return true;
+  } catch (e) {
+    console.error(`Bekräftelsemejl #${o.nr}:`, e.message);
+    return false;
+  }
+}
+
+// The payment mail that goes with "pay when ordering"
+function sendPayNow(id) {
+  const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  const r = row && getRoundById(row.round_id);
+  if (!row || !r || r.pay_mode !== 'before' || !mailConfigured || row.pay_mail_at) return;
+  payMail(row, r, '')
+    .then((m) => sendMail({ to: row.email, subject: m.subject, text: m.text, html: m.html, attachments: m.attachments }))
+    .then(() => db.prepare('UPDATE orders SET pay_mail_at = ? WHERE id = ?').run(new Date().toISOString(), row.id))
+    .catch((e) => console.error(`Betalmejl #${row.nr}:`, e.message));
+}
+
+function markVerified(o) {
+  db.prepare('UPDATE orders SET verified_at = ? WHERE id = ?').run(new Date().toISOString(), o.id);
+  sendPayNow(o.id);
+}
+
+app.post('/api/rounds/:slug/orders', async (req, res) => {
   const r = getRoundBySlug(req.params.slug);
   if (!r) return res.status(404).json({ error: T(req, 'Sambeställningen finns inte (längre).', 'This group order no longer exists.') });
   if (!r.is_open) return res.status(400).json({ error: T(req, 'Beställningen är stängd.', 'Ordering is closed.') });
@@ -850,31 +900,29 @@ app.post('/api/rounds/:slug/orders', (req, res) => {
 
   // Number per round, never reused (a deleted #3 stays a gap)
   const payToken = newToken();
-  let nr;
+  let nr, orderId;
   db.transaction(() => {
     nr = db.prepare('SELECT next_nr FROM rounds WHERE id = ?').get(r.id).next_nr;
     db.prepare('UPDATE rounds SET next_nr = next_nr + 1 WHERE id = ?').run(r.id);
-    db.prepare(`
+    const now = new Date().toISOString();
+    orderId = Number(db.prepare(`
       INSERT INTO orders (round_id, nr, customer_name, email, item_name, base_price, addons_text, removals_text, extras_text, extras,
-                          selection, lang, total_price, pay_token, confirmed_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          selection, lang, total_price, pay_token, confirmed_at, created_at, verified_at, verify_token)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(r.id, nr, o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson,
-      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? new Date().toISOString() : null, new Date().toISOString());
+      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? now : null, now, VERIFY ? null : now, VERIFY ? newToken() : null).lastInsertRowid);
   })();
   saveFavorite(r, o, req.body.remember);
 
-  // Pay before: the order page shows Swish right away, and the same payment info is mailed
-  if (r.pay_mode === 'before' && mailConfigured) {
-    const row = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(payToken);
-    payMail(row, r, '')
-      .then((m) => sendMail({ to: row.email, subject: m.subject, text: m.text, html: m.html, attachments: m.attachments }))
-      .then(() => db.prepare('UPDATE orders SET pay_mail_at = ? WHERE id = ?').run(new Date().toISOString(), row.id))
-      .catch((e) => console.error(`Betalmejl #${row.nr}:`, e.message));
-  }
+  // Pay before: the order page shows Swish right away, and the same payment info is mailed.
+  // With mail confirmation on, both wait until the order is confirmed.
+  let verifySent = false;
+  if (VERIFY) verifySent = await sendVerify(orderId);
+  else sendPayNow(orderId);
 
   res.status(201).json({
-    nr, editToken: payToken, closeAt: r.close_at,
-    payMode: r.pay_mode, payToken: r.pay_mode === 'before' ? payToken : undefined, mailConfigured,
+    nr, editToken: payToken, closeAt: r.close_at, needsVerify: VERIFY, verifySent,
+    payMode: r.pay_mode, payToken: r.pay_mode === 'before' && !VERIFY ? payToken : undefined, mailConfigured,
     customerName: o.customerName, email: o.email, title: roundTitle(r), foodEta: r.food_eta, eventDate: r.event_date,
     isToday: r.event_date === todayStr(), reminderAt: r.reminder_sent_at ? null : r.reminder_at, confirm: Boolean(r.confirm),
     itemName: o.item.name, addonsText: o.addonsText, removalsText: o.removalsText, extrasText: o.extrasText, totalPrice: o.totalPrice
@@ -885,7 +933,7 @@ app.post('/api/rounds/:slug/orders', (req, res) => {
 const orderByToken = (t) => db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(t, 64));
 function ownOrderView(o, r) {
   return {
-    nr: o.nr, cancelled: Boolean(o.cancelled_at), canEdit: Boolean(r.is_open), closeAt: r.close_at, slug: r.slug,
+    nr: o.nr, cancelled: Boolean(o.cancelled_at), verified: Boolean(o.verified_at), canEdit: Boolean(r.is_open), closeAt: r.close_at, slug: r.slug,
     customerName: o.customer_name, email: o.email, text: orderTextFull(o), totalPrice: o.total_price,
     selection: o.selection ? JSON.parse(o.selection) : null, creatorName: r.creator_name, photo: photoSrc(o.photo)
   };
@@ -896,7 +944,7 @@ app.get('/api/order/:token', (req, res) => {
   if (!o || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte. Rundan kan vara avslutad.', 'Order not found. The round may have ended.') });
   res.json(ownOrderView(o, r));
 });
-app.put('/api/order/:token', (req, res) => {
+app.put('/api/order/:token', async (req, res) => {
   const old = orderByToken(req.params.token);
   const r = old && getRoundById(old.round_id);
   if (!old || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte.', 'Order not found.') });
@@ -909,7 +957,55 @@ app.put('/api/order/:token', (req, res) => {
   `).run(o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson, o.selection,
     o.totalPrice, langOf(req), new Date().toISOString(), old.id);
   saveFavorite(r, o, req.body.remember);
-  res.json(ownOrderView(orderByToken(req.params.token), r));
+  // A new address has to be confirmed again; other changes keep the status
+  let verifySent;
+  if (VERIFY && o.email !== old.email) {
+    db.prepare('UPDATE orders SET verified_at = NULL, verify_token = ?, verify_mail_count = 0, pay_mail_at = NULL WHERE id = ?').run(newToken(), old.id);
+    verifySent = orderRateOk(req) ? await sendVerify(old.id) : false;
+  }
+  res.json({ ...ownOrderView(orderByToken(req.params.token), r), verifySent });
+});
+app.post('/api/order/:token/resend', async (req, res) => {
+  const o = orderByToken(req.params.token);
+  const r = o && getRoundById(o.round_id);
+  if (!o || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte.', 'Order not found.') });
+  if (!VERIFY || o.verified_at) return res.status(400).json({ error: T(req, 'Beställningen är redan bekräftad.', 'The order is already confirmed.') });
+  if (!r.is_open) return res.status(400).json({ error: T(req, `Beställningen är stängd – kontakta ${r.creator_name}.`, `Ordering is closed – contact ${r.creator_name}.`) });
+  if (o.verify_mail_count >= VERIFY_MAX_MAILS) return res.status(429).json({ error: T(req, `Mejlet har skickats för många gånger. Kontakta ${r.creator_name}.`, `The mail has been sent too many times. Contact ${r.creator_name}.`) });
+  if (o.verify_mail_at && Date.now() - Date.parse(o.verify_mail_at) < 60000) return res.status(429).json({ error: T(req, 'Vänta en minut innan du skickar igen.', 'Wait a minute before sending again.') });
+  if (!(await sendVerify(o.id))) return res.status(502).json({ error: T(req, 'Mejlet gick inte att skicka. Försök igen senare.', 'The mail could not be sent. Please try again later.') });
+  res.json({ ok: true });
+});
+
+// Page behind the link in the confirmation mail. GET only reads: mail scanners open links.
+function verifyView(o, r) {
+  return {
+    orderNumber: o.nr, customerName: o.customer_name, title: roundTitle(r), placeName: r.place_name, orderText: orderTextFull(o),
+    verified: Boolean(o.verified_at), cancelled: Boolean(o.cancelled_at), canChange: Boolean(r.is_open), creatorName: r.creator_name,
+    roundLink: `/r/${r.slug}`, editLink: `/r/${r.slug}/andra/${o.pay_token}`,
+    payLink: r.pay_mode === 'before' && o.verified_at && !o.cancelled_at ? `/pay/${o.pay_token}` : null
+  };
+}
+const orderByVerify = (t) => { const v = clean(t, 64); return /^[a-f0-9]{32}$/.test(v) ? db.prepare('SELECT * FROM orders WHERE verify_token = ?').get(v) : undefined; };
+const VERIFY_GONE = (req) => T(req, 'Länken gäller inte (längre). Rundan kan vara avslutad eller adressen ändrad.', "This link isn't valid (any more). The round may have ended or the address was changed.");
+app.get('/api/verify/:token', (req, res) => {
+  const o = orderByVerify(req.params.token);
+  const r = o && getRoundById(o.round_id);
+  if (!o || !r) return res.status(404).json({ error: VERIFY_GONE(req) });
+  res.json(verifyView(o, r));
+});
+app.post('/api/verify/:token', (req, res) => {
+  const o = orderByVerify(req.params.token);
+  const r = o && getRoundById(o.round_id);
+  if (!o || !r) return res.status(404).json({ error: VERIFY_GONE(req) });
+  if (!r.is_open) return res.status(400).json({ error: T(req, `Beställningen är redan stängd – kontakta ${r.creator_name}.`, `Ordering is already closed – contact ${r.creator_name}.`) });
+  if (req.body.answer === 'yes') {
+    db.prepare('UPDATE orders SET cancelled_at = NULL WHERE id = ?').run(o.id);
+    if (!o.verified_at) markVerified(o);
+  } else if (req.body.answer === 'no') {
+    db.prepare('UPDATE orders SET cancelled_at = ?, confirmed_at = NULL WHERE id = ?').run(new Date().toISOString(), o.id);
+  } else return res.status(400).json({ error: 'Okänt svar.' });
+  res.json(verifyView(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id), r));
 });
 app.post('/api/order/:token/cancel', (req, res) => {
   const o = orderByToken(req.params.token);
@@ -952,7 +1048,7 @@ app.post('/api/forget', (req, res) => {
   res.json({ ok: true, removed: info.changes });
 });
 
-app.get('/api/info', (req, res) => res.json({ favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
+app.get('/api/info', (req, res) => res.json({ favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), verifyOrders: VERIFY, hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
   createPinDigits: /^\d{4,8}$/.test(CREATE_PIN) ? CREATE_PIN.length : 0 }));
 
 // Check the start-a-round PIN before the form is filled in (same lockout as other PINs)
@@ -967,6 +1063,7 @@ app.get('/api/pay/:token', async (req, res) => {
   const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: 'Betalningen hittades inte. Rundan kan vara avslutad.' });
+  if (!o.verified_at) return res.status(400).json({ error: T(req, 'Bekräfta beställningen via mejlet först.', 'Confirm the order from the e-mail first.') });
   const mo = money(o, sharesFor(r.id));
   const sw = swishFor(o, r, mo.outstanding);
   let qrSvg = '';
@@ -1026,7 +1123,7 @@ app.get('/api/rounds/:slug/manage', requireRound, (req, res) => {
       addons_text: o.addons_text, removals_text: o.removals_text, extras_text: o.extras_text, extras: JSON.parse(o.extras || '[]'),
       updated_at: o.updated_at, total_price: o.total_price,
       final_price: o.final_price, paid_amount: o.paid_amount, food_mail_at: o.food_mail_at, pay_mail_at: o.pay_mail_at, created_at: o.created_at,
-      confirmed_at: o.confirmed_at, cancelled_at: o.cancelled_at, reminder_mail_at: o.reminder_mail_at, pay_remind_at: o.pay_remind_at
+      confirmed_at: o.confirmed_at, verified_at: o.verified_at, cancelled_at: o.cancelled_at, reminder_mail_at: o.reminder_mail_at, pay_remind_at: o.pay_remind_at
     })); })()
   });
 });
@@ -1117,6 +1214,14 @@ app.patch('/api/rounds/:slug/orders/:nr/price', requireRound, (req, res) => {
 
 app.patch('/api/rounds/:slug/orders/:nr/restore', requireRound, (req, res) => {
   db.prepare('UPDATE orders SET cancelled_at = NULL WHERE round_id = ? AND nr = ?').run(req.round.id, toInt(req.params.nr));
+  res.json({ ok: true });
+});
+
+// The organiser accepts an order that was never confirmed by mail (also after ordering has closed)
+app.patch('/api/rounds/:slug/orders/:nr/approve', requireRound, (req, res) => {
+  const o = findOrder(req.round, req.params.nr);
+  if (!o) return res.status(404).json({ error: 'Beställningen finns inte.' });
+  if (!o.verified_at) markVerified(o);
   res.json({ ok: true });
 });
 
@@ -1243,6 +1348,30 @@ function reminderMail(o, r) {
          <div>${btn(answer + '?a=ja', M(L, 'Bekräfta', 'Confirm'), '#05c46b')}${btn(answer + '?a=nej', M(L, 'Avboka', 'Cancel'), '#f53b57')}</div>`
       : `<p style="margin:14px 0 0;color:#5b6570">${M(L, 'Kan du inte?', "Can't make it?")} ${link(answer + '?a=nej', M(L, 'Avboka här', 'Cancel here'))}.</p>`}
     <p style="margin:10px 0 0;color:#5b6570">${link(editLink(o, r), M(L, 'Ändra beställningen', 'Change your order'))}</p>
+    <p style="margin:14px 0 0">/${escHtml(r.creator_name)}</p>`, L);
+  return { subject, text, html };
+}
+
+// Confirm or cancel a new order, like the reminder
+function verifyMail(o, r) {
+  const L = o.lang || 'sv';
+  const page = `${PUBLIC_URL}/bekrafta/${o.verify_token}`;
+  const subject = `${M(L, 'Bekräfta din beställning', 'Confirm your order')}: ${roundTitle(r)}`;
+  const info = M(L, 'Beställningen räknas först när du har bekräftat den.', "The order doesn't count until you have confirmed it.");
+  const text = [
+    M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
+    M(L, `Du har beställt mat från ${r.place_name}.`, `You have ordered food from ${r.place_name}.`), `#${o.nr} ${orderTextFull(o)}`, '',
+    info, M(L, `Bekräfta eller avbryt här: ${page}`, `Confirm or cancel here: ${page}`),
+    ...(r.close_at ? [M(L, `Svara senast ${dayTimeL(r.close_at, L)}.`, `Answer by ${dayTimeL(r.close_at, L)}.`)] : []),
+    '', M(L, 'Har du inte beställt? Då kan du strunta i mejlet.', "Didn't order? Then just ignore this mail."), '', `/${r.creator_name}`
+  ].join('\n');
+  const html = mailLayout(`
+    <p style="margin:0 0 6px">${M(L, 'Hej', 'Hi')} ${escHtml(o.customer_name)}!</p>
+    <p style="margin:0">${M(L, 'Du har beställt mat från', 'You have ordered food from')} <strong>${escHtml(r.place_name)}</strong>.</p>
+    ${orderBox(o)}
+    <p style="margin:14px 0 10px">${info}${r.close_at ? ` ${M(L, 'Svara senast', 'Answer by')} <strong>${escHtml(dayTimeL(r.close_at, L))}</strong>.` : ''}</p>
+    <div>${btn(page + '?a=ja', M(L, 'Bekräfta', 'Confirm'), '#05c46b')}${btn(page + '?a=nej', M(L, 'Avbryt', 'Cancel'), '#f53b57')}</div>
+    <p style="margin:10px 0 0;color:#5b6570;font-size:13px">${M(L, 'Har du inte beställt? Då kan du strunta i mejlet.', "Didn't order? Then just ignore this mail.")}</p>
     <p style="margin:14px 0 0">/${escHtml(r.creator_name)}</p>`, L);
   return { subject, text, html };
 }
@@ -1437,7 +1566,7 @@ const EVENT_TEXT = {
     `${r.company_name ? ` ${M(L, 'för', 'for')} ${r.company_name}` : ''}` +
     `${r.event_date !== todayStr() ? ` ${M(L, 'för', 'for')} ${dateL(r.event_date, L)}` : ''}${r.close_at ? ` – ${M(L, 'beställ senast', 'order by')} ${dayTimeL(r.close_at, L)}` : ''}`,
   'round.closed': (r, x, L = 'sv') => {
-    const n = db.prepare('SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND cancelled_at IS NULL').get(r.id).n;
+    const n = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND ${LIVE}`).get(r.id).n;
     return `🔒 ${roundTitle(r)} ${M(L, `är stängd – ${n} beställningar.`, `is closed – ${n} orders.`)}`;
   },
   'food.arrived': (r, x, L = 'sv') => `🍽️ ${M(L, `Maten från ${r.place_name} är här!`, `The food from ${r.place_name} is here!`)} (${roundTitle(r)})${x && x.extra ? ` ${x.extra}` : ''}`

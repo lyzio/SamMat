@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>SamMat</title>
+  <link rel="icon" href="/favicon.png" />
+  <meta name="theme-color" content="#1e272e" />
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/common.js"></script>
+</head>
+<body>
+  <div class="wrap narrow">
+    <div class="topbar"><a href="/" class="logo">SamMat</a><span></span></div>
+    <div class="card" id="app"><p class="muted">…</p></div>
+  </div>
+  <script>
+    // Link from the confirmation mail. Nothing changes until a button is pressed.
+    const token = location.pathname.split('/')[2];
+    const wanted = new URLSearchParams(location.search).get('a'); // 'ja' | 'nej' – only decides which button is first
+    const el = document.getElementById('app');
+
+    function render(o) {
+      const yes = `<button type="button" class="go full" data-a="yes">${L('Bekräfta beställningen', 'Confirm the order')}</button>`;
+      const no = `<button type="button" class="danger full" data-a="no">${L('Avbryt beställningen', 'Cancel the order')}</button>`;
+      const head = o.cancelled ? L('Avbruten', 'Cancelled') : o.verified ? L('Bekräftad ✓', 'Confirmed ✓') : L('Bekräfta din beställning', 'Confirm your order');
+      const buttons = !o.canChange ? `<p>${L(`Beställningen är stängd – kontakta ${esc(o.creatorName)}.`, `Ordering is closed – contact ${esc(o.creatorName)}.`)}</p>`
+        : o.cancelled ? yes : o.verified ? no : (wanted === 'nej' ? no + yes : yes + no);
+      el.innerHTML = `<h1>${head}</h1>
+        <p class="muted">${esc(o.customerName)} · ${esc(o.title)} · ${esc(o.placeName)}</p>
+        <div class="box"><strong>#${o.orderNumber}</strong> ${esc(o.orderText)}</div>
+        ${o.payLink ? `<a class="cta" href="${esc(o.payLink)}">${L('Betala med Swish', 'Pay with Swish')}</a>` : ''}
+        ${buttons}
+        <p style="margin-top:14px">${o.canChange ? `<a href="${esc(o.editLink)}">${L('Ändra beställningen', 'Change your order')}</a> · ` : ''}<a href="${esc(o.roundLink)}">${L('Till beställningssidan', 'To the order page')}</a></p>`;
+      el.querySelectorAll('[data-a]').forEach((b) => {
+        b.onclick = act(async () => render(await api('/api/verify/' + encodeURIComponent(token), 'POST', { answer: b.dataset.a })));
+      });
+    }
+
+    api('/api/verify/' + encodeURIComponent(token)).then(render)
+      .catch((e) => { el.innerHTML = `<h1>${L('Hittades inte', 'Not found')}</h1><p class="muted">${esc(e.message)}</p><a class="cta" href="/">${L('Till startsidan', 'To the start page')}</a>`; });
+  </script>
+</body>
+</html>

@@ -33,7 +33,8 @@
     let timer = null;
 
     const amount = (o) => (o.final_price ?? o.total_price);
-    const active = () => data.orders.filter((o) => !o.cancelled_at);
+    const active = () => data.orders.filter((o) => !o.cancelled_at && o.verified_at);
+    const unconfirmed = () => data.orders.filter((o) => !o.cancelled_at && !o.verified_at);
     const orderText = (o) => [o.item_name, o.addons_text, o.removals_text].filter(Boolean).join(' - ');
     const orderLine = (o) => `#${o.order_number} (${o.customer_name}) ${orderText(o)}`;
     const groupLines = (orders) => {
@@ -140,7 +141,7 @@
     }
 
     function confirmStats() {
-      const all = data.orders;
+      const all = data.orders.filter((o) => o.verified_at || o.cancelled_at);
       const yes = all.filter((o) => o.confirmed_at && !o.cancelled_at).length;
       const no = all.filter((o) => o.cancelled_at).length;
       const wait = all.length - yes - no;
@@ -207,7 +208,18 @@
           <td class="r"><button class="danger small" data-del="${o.order_number}">✕</button></td>
         </tr>`;
 
-      box.innerHTML = `
+      const waiting = unconfirmed();
+      const waitingHtml = waiting.length ? `
+        <div class="card no-print" style="border:2px solid #f53b57">
+          <h2>${L('Obekräftade', 'Unconfirmed')} (${waiting.length})</h2>
+          <p class="muted" style="margin-top:0">${L('Har inte bekräftats via mejlet. De syns inte på beställningssidan och är inte med i orderlistan. Godkänn eller ta bort.', 'Not confirmed from the e-mail. They are not shown on the order page and are not in the order list. Approve or remove.')}</p>
+          ${waiting.map((o) => `<div class="row" style="align-items:center;margin-top:8px">
+            <div style="flex:1;min-width:200px"><strong>#${o.order_number}</strong> ${esc(o.customer_name)} – ${esc(orderText(o))}${o.extras_text ? ` + ${esc(o.extras_text)}` : ''}<div class="muted" style="font-size:.8rem">${esc(o.email)}</div></div>
+            <button class="small go" data-approve="${o.order_number}" style="flex:0 0 auto">${L('Godkänn', 'Approve')}</button>
+            <button class="danger small" data-del="${o.order_number}" style="flex:0 0 auto">${L('Ta bort', 'Remove')}</button></div>`).join('')}
+        </div>` : '';
+
+      box.innerHTML = `${waitingHtml}
         <div class="card">
           <div class="row" style="justify-content:space-between;align-items:center">
             <h2 style="margin:0;flex:1">${L('Orderlista', 'Order list')} – ${esc(r.title)} <span class="muted">(${orders.length}${cancelled.length ? `, ${cancelled.length} ${L('avbokade', 'cancelled')}` : ''})</span></h2>
@@ -404,6 +416,10 @@
       if (!t) return;
       if (t.dataset.copyLink !== undefined) return copyText(data.round.link, t);
       if (t.dataset.copy) return copyText(t.dataset.copy === 'groups' ? groupLines(active()).join('\n') : listText(active()), t);
+      if (t.dataset.approve) {
+        await api(`${base}/orders/${t.dataset.approve}/approve`, 'PATCH', {});
+        return refresh();
+      }
       if (t.dataset.restore) {
         await api(`${base}/orders/${t.dataset.restore}/restore`, 'PATCH', {});
         return refresh();

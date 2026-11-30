@@ -389,3 +389,4 @@ details > summary { padding: 4px 0; }
   transform-origin: top center;
 }
 .note.postit:hover { transform: perspective(500px) rotate(0deg) rotateX(3deg) scale(1.06); }
+.check[hidden] { display: none; }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.0 – 2026-11-30
+- Confirm the order by e-mail, on by default (`VERIFY_ORDERS=0` turns it off; always off without SMTP). The mail has Confirm and Cancel, and nothing changes until a button is pressed on the page. Until confirmed, the order is not shown on the page, is not in the order list, gets no share of the shared cost and no food or payment mails. With "pay when ordering", Swish details come after confirming. "Send again" button; a changed address must be confirmed again. The organiser sees unconfirmed orders and can approve or remove them, also after closing. Orders from before the upgrade count as confirmed.
+- A required checkbox about rights, consent and content when adding a picture (upload or link), also enforced by the server.
+
 ## 2.11.0 – 2026-11-30
 - A picture for everyone in the payment mail:
   - Linked photos are downloaded once when saved and stored like uploads, so they get the polaroid postcard too. Safety rules: https only, no addresses inside the server's own network (checked at connection time, also after redirects), at most 8 MB and 5 seconds, and the file must really be JPG/JPEG, GIF or PNG (checked on the content; an animated GIF becomes its first frame). Max 10 link downloads per IP per 10 minutes. On failure the person is told why and asked to upload instead; the order is still saved.
