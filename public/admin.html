@@ -409,7 +409,7 @@
             <button type="button" id="hookSave" style="flex:0 0 auto">${L('Spara', 'Save')}</button>
           </div>
         </div>`;
-      const collect = () => [...document.querySelectorAll('.hook')].map((d) => ({
+      const collect = () => [...document.querySelectorAll('#hooks .hook')].map((d) => ({
         url: d.querySelector('.h-url').value.trim(),
         format: d.querySelector('.h-format').value,
         sender: d.querySelector('.h-sender') ? d.querySelector('.h-sender').value.trim() : (hooks.hooks[Number(d.dataset.i)] || {}).sender,

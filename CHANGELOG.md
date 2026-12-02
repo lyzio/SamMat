@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.20.1 – 2026-12-02
+- Fix: the webhook "Add" button (and Save) in `/admin` did nothing once a notification channel existed, because the webhook list also picked up the channel rows. It now only reads the webhook rows. (The bug came with notification channels in 2.15.0.)
+
 ## 2.20.0 – 2026-12-02
 - New way to pay: **"Arrangören betalar" / "Organiser pays"**, next to "after the food" and "when ordering". Use it to treat colleagues or to count who comes (for example a Christmas buffet). The form is the ordinary order, but nothing is asked from the people: no Swish, no payment page, no payment mail or reminder, and no Swish number is needed to start the round.
 - Notification fees in such a round are free for the people, but the organiser owes them to the site owner as usual, so the "fees to forward" box and the fee mail still appear.
