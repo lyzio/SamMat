@@ -232,7 +232,7 @@ addCols('favorites', [['size', "TEXT NOT NULL DEFAULT ''"]]);
 
 // v2.15.0: notification channels. Order keeps the choice (channel id, number, locked price) and whether sending failed.
 addCols('orders', [['notify_channel', 'INTEGER'], ['notify_number', 'TEXT'], ['notify_price', 'INTEGER NOT NULL DEFAULT 0'], ['notify_failed_at', 'TEXT']]);
-addCols('rounds', [['free_notify', 'INTEGER NOT NULL DEFAULT 0']]);
+addCols('rounds', [['free_notify', 'INTEGER NOT NULL DEFAULT 0'], ['fee_mail_at', 'TEXT'], ['fee_auto_at', 'TEXT']]);
 
 const splitDomains = (s) => String(s || '').split(',').map((d) => d.trim()).filter(Boolean);
 const listCompanies = () => db.prepare('SELECT id, name, domains FROM companies ORDER BY name COLLATE NOCASE').all()
@@ -1320,7 +1320,7 @@ app.post('/api/rounds/:slug/login', (req, res) => {
 });
 
 // v2.16.0: the sum of the notification fees the organiser has collected and should forward to the admin (Swish number in settings)
-async function feeBoxFor(r) {
+async function feeBoxFor(r, opts = {}) {
   if (r.free_notify) return null;
   const sh = sharesFor(r.id);
   const by = new Map(); let total = 0;
@@ -1333,16 +1333,66 @@ async function feeBoxFor(r) {
   }
   if (!total) return null;
   const number = getSetting('fee_swish', '');
-  const box = { total, channels: [...by.values()], swishNumber: number || null };
+  const box = { total, channels: [...by.values()], swishNumber: number || null, mailedAt: r.fee_mail_at || null };
   if (number) {
     const payee = swishDigits(number);
     const message = swishMessage(`SamMat avisering - ${roundTitle(r)}`);
     box.swishMessage = message;
     box.swishAppUrl = 'swish://payment?data=' + encodeURIComponent(JSON.stringify({ version: 1, payee: { value: payee }, amount: { value: total }, message: { value: message, editable: false } }));
     try { box.qrSvg = await QRCode.toString(`C${payee};${total};${message};0`, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }); } catch { box.qrSvg = ''; }
+    if (opts.png) box.qrPng = await QRCode.toBuffer(`C${payee};${total};${message};0`, { type: 'png', width: 360, margin: 2, errorCorrectionLevel: 'M' });
   }
   return box;
 }
+// v2.16.1: the same box by mail to the organiser (automatically once after "Maten är här", and by a button)
+function feeMail(r, box) {
+  const L = r.lang || 'sv';
+  const subject = `${M(L, 'Aviseringsavgifter att föra vidare', 'Notification fees to forward')}: ${box.total} kr – ${roundTitle(r)}`;
+  const rows = box.channels.map((c) => [`${c.name} × ${c.count}`, `${c.fee} kr`]);
+  const text = [
+    M(L, `Hej ${r.creator_name}!`, `Hi ${r.creator_name}!`), '',
+    M(L, `Avgifterna för aviseringar i ${roundTitle(r)} ligger redan i beloppen som folk betalar till dig. Skicka summan vidare till den som driver sidan.`,
+      `The notification fees in ${roundTitle(r)} are already inside the amounts people pay you. Forward the sum to whoever runs the site.`), '',
+    ...rows.map(([a, b]) => `  ${a}: ${b}`), `  ${M(L, 'Summa', 'Total')}: ${box.total} kr`, '',
+    ...(box.swishNumber ? [`${M(L, 'Swisha till', 'Swish to')}: ${box.swishNumber}`, `${M(L, 'Meddelande', 'Message')}: ${box.swishMessage}`]
+      : [M(L, 'Den som driver sidan har inte lagt in något Swish-nummer för avgifterna än.', 'Whoever runs the site has not entered a Swish number for the fees yet.')]), '', M(L, 'Tack!', 'Thanks!')
+  ].join('\n');
+  const html = mailLayout(`
+    <p style="margin:0 0 6px">${M(L, 'Hej', 'Hi')} ${escHtml(r.creator_name)}!</p>
+    <p style="margin:0 0 10px">${M(L, 'Avgifterna för aviseringar ligger redan i beloppen som folk betalar till dig. Skicka summan vidare till den som driver sidan.', 'The notification fees are already inside the amounts people pay you. Forward the sum to whoever runs the site.')}</p>
+    <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 10px;font-size:14px;color:#5b6570">
+      ${rows.map(([a, b]) => `<tr><td style="padding:2px 16px 2px 0">${escHtml(a)}</td><td style="padding:2px 0;text-align:right">${escHtml(b)}</td></tr>`).join('')}
+      <tr><td style="padding:4px 16px 2px 0;color:#1d2530"><strong>${M(L, 'Summa', 'Total')}</strong></td><td style="padding:4px 0 2px;text-align:right;color:#1d2530"><strong>${box.total} kr</strong></td></tr></table>
+    ${box.swishNumber ? `<div style="margin:6px 0"><img src="cid:feeqr" width="180" height="180" alt="Swish QR" style="display:block;border:0;width:180px;height:180px"></div>
+      <div style="margin:8px 0">${btn(box.swishAppUrl, `${M(L, 'Öppna Swish', 'Open Swish')} · ${box.total} kr`, '#05c46b')}</div>
+      <p style="margin:6px 0;font-size:14px;color:#5b6570">${M(L, 'Swish till', 'Swish to')} <strong>${escHtml(box.swishNumber)}</strong><br>${M(L, 'Meddelande', 'Message')}: ${escHtml(box.swishMessage)}</p>`
+      : `<p style="margin:6px 0;color:#5b6570">${M(L, 'Den som driver sidan har inte lagt in något Swish-nummer för avgifterna än.', 'Whoever runs the site has not entered a Swish number for the fees yet.')}</p>`}
+    <p style="margin:14px 0 0">${M(L, 'Tack!', 'Thanks!')}</p>`, L);
+  return { subject, text, html, attachments: box.qrPng ? [{ filename: 'swish-avgift.png', content: box.qrPng, contentType: 'image/png', cid: 'feeqr', contentDisposition: 'inline' }] : [] };
+}
+// Returns the total sent, or null if there is nothing to send (no fees, "no fee" round, no mail)
+async function sendFeeMail(roundId) {
+  const r = getRoundById(roundId);
+  if (!r || !mailConfigured || !r.creator_email) return null;
+  const box = await feeBoxFor(r, { png: true });
+  if (!box) return null;
+  await sendMail({ to: r.creator_email, ...feeMail(r, box) });
+  db.prepare('UPDATE rounds SET fee_mail_at = ? WHERE id = ?').run(new Date().toISOString(), r.id);
+  return box.total;
+}
+const autoFeeMail = async (roundId) => {
+  const r = getRoundById(roundId);
+  if (!r || r.fee_auto_at) return; // automatically only once per round (a manual send does not count)
+  try { if (await sendFeeMail(roundId) !== null) db.prepare('UPDATE rounds SET fee_auto_at = ? WHERE id = ?').run(new Date().toISOString(), roundId); } catch (e) { console.error('Avgiftsmejl till arrangören misslyckades:', e.message); }
+};
+app.post('/api/rounds/:slug/mail/fee', requireRound, async (req, res) => {
+  if (!mailConfigured) return res.status(400).json({ error: 'Mejl är inte konfigurerat på servern.' });
+  try {
+    const total = await sendFeeMail(req.round.id);
+    if (total === null) return res.status(400).json({ error: 'Det finns inga aviseringsavgifter att föra vidare i den här rundan.' });
+    res.json({ ok: true, total, sentAt: getRoundById(req.round.id).fee_mail_at });
+  } catch (e) { res.status(502).json({ error: 'Mejlet kunde inte skickas: ' + e.message }); }
+});
 app.get('/api/rounds/:slug/manage', requireRound, async (req, res) => {
   res.json({
     mailConfigured,
@@ -1823,6 +1873,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
     const both = await tr.once(extra);
     const ch = await sendChannels(r, ordersOf(r.id), both);
     const out = await sendBatch(ch.rest, (o) => foodMail(o, r, both), 'food_mail_at');
+    await autoFeeMail(r.id);
     res.json({ ...out, sent: out.sent + ch.viaChannel, viaChannel: ch.viaChannel, fellBack: ch.fellBack });
   } finally { sendingRounds.delete(r.id); }
 });

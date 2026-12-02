@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.16.1 – 2026-12-02
+- The organiser gets the notification-fee Swish QR by mail: automatically once per round after "Food is here", and a new "Email me this" button in the fee box resends it any time (shows when it was last sent). The mail is in the round's language and shows the total, count per channel, the QR, a Swish link, and number + message. Without an admin fee number it states the total and that the number is missing. Not sent for "No fee" rounds or rounds without fees; failed notifications are not counted.
+
 ## 2.16.0 – 2026-12-02
 - Forwarding the notification fees: the admin enters a Swish number for the fees in `/admin`. The organiser's page shows a "Notification fees to forward" box (only when the round has fees and is not free): the total, a count per channel, and a Swish QR code and button to the admin's number. Orderers still pay one amount to the organiser. The total counts fees owed by live orders (paid or not); failed notifications carry no fee.
 - The round's "Free" box in `/admin` is now called "No fee" and explained: no notification fee is added, so the organiser has nothing to forward.

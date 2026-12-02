@@ -174,7 +174,17 @@
             <div style="width:150px;background:#fff;padding:6px;border-radius:8px">${f.qrSvg || ''}</div>
             <div><div>Swish <strong>${esc(f.swishNumber)}</strong></div><div class="muted" style="font-size:.85rem">${L('Meddelande', 'Message')}: ${esc(f.swishMessage)}</div>
               <a class="cta" href="${esc(f.swishAppUrl)}" style="margin-top:8px;display:inline-block">${L('Öppna Swish', 'Open Swish')} · ${f.total} kr</a></div></div>`
-          : `<p class="muted" style="margin-top:10px">${L('Den som driver sidan har inte lagt in något Swish-nummer för avgifterna än.', 'Whoever runs the site has not entered a Swish number for the fees yet.')}</p>`}</div>`;
+          : `<p class="muted" style="margin-top:10px">${L('Den som driver sidan har inte lagt in något Swish-nummer för avgifterna än.', 'Whoever runs the site has not entered a Swish number for the fees yet.')}</p>`}
+        <div style="margin-top:12px">${data.mailConfigured
+          ? `<button type="button" class="secondary" id="feeMail">${L('Mejla mig det här', 'Email me this')}</button>
+             <span class="muted" style="font-size:.85rem;margin-left:8px">${f.mailedAt ? L('Skickat', 'Sent') + ' ' + esc(new Date(f.mailedAt).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })) : L('Skickas också automatiskt när du skickat "Maten är här".', 'Also sent automatically when you send "Food is here".')}</span>`
+          : `<span class="muted" style="font-size:.85rem">${L('Mejl är inte konfigurerat på servern, så mejlet kan inte skickas.', 'Mail is not set up on the server, so the mail cannot be sent.')}</span>`}</div></div>`;
+      const fm = document.getElementById('feeMail');
+      if (fm) fm.onclick = act(async () => {
+        await api(`${base}/mail/fee`, 'POST', {});
+        await fetchData(); renderFeeBox();
+        alert(L('Mejlet är skickat till din e-postadress.', 'The mail has been sent to your address.'));
+      });
     }
 
     function renderOrders() {
