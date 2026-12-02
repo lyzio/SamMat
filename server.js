@@ -17,6 +17,7 @@ const { fetchImage } = require('./lib/fetchimage');
 const { createTranslator } = require('./lib/translate');
 const Database = require('better-sqlite3');
 const QRCode = require('qrcode');
+const webpush = require('web-push');
 const nodemailer = require('nodemailer');
 
 // ---------- Config ----------
@@ -816,6 +817,7 @@ app.get('/pay/:token', page('pay.html'));
 app.get('/svar/:token', page('svar.html'));
 app.get('/bekrafta/:token', page('bekrafta.html'));
 app.get('/integritet', page('integritet.html'));
+app.get('/pushtest', page('pushtest.html'));
 app.get('/photos/:file', (req, res) => {
   if (!PHOTO_FILE.test(req.params.file)) return res.status(404).end();
   res.set({ 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" });
@@ -929,6 +931,31 @@ app.get('/api/rounds/:slug', (req, res) => {
   const names = new Map([...m.menu].map((x, i) => [x.name, menu.menu[i].name]));
   res.json({ ...publicRound(locRound(r, lang, flags)), ...menu, board: board.map((b) => ({ ...b, item: names.get(b.item) || b.item })),
     canManage: canManage(req, r), ...autoFlag(flags) });
+});
+
+// ---------- 2.16.3: web push test (nothing is stored; the subscription lives only in the browser) ----------
+// VAPID keys are created once and kept in the database.
+if (!getSetting('vapid')) setSetting('vapid', JSON.stringify(webpush.generateVAPIDKeys()));
+const VAPID = JSON.parse(getSetting('vapid'));
+webpush.setVapidDetails(PUBLIC_URL.startsWith('https://') ? PUBLIC_URL : 'mailto:sammat@example.invalid', VAPID.publicKey, VAPID.privateKey);
+// Only the push services of the browsers are allowed as destinations (the browser sends us the address)
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/, /^updates-autopush\.(stage\.)?mozaws\.net$/];
+const pushLog = new Map();
+app.get('/api/pushtest/key', (req, res) => res.json({ publicKey: VAPID.publicKey }));
+app.post('/api/pushtest/send', async (req, res) => {
+  const now = Date.now(); const list = (pushLog.get(req.ip) || []).filter((t) => t > now - 600000);
+  if (list.length >= 10) return res.status(429).json({ error: 'För många försök. Vänta en stund.' });
+  list.push(now); pushLog.set(req.ip, list);
+  const sub = req.body && req.body.subscription;
+  let host = '';
+  try { const u = new URL(sub.endpoint); if (u.protocol !== 'https:') throw new Error('no'); host = u.hostname; } catch { return res.status(400).json({ error: 'Ogiltig notisadress.' }); }
+  if (!PUSH_HOSTS.some((re) => re.test(host))) return res.status(400).json({ error: `Okänd notistjänst: ${host}` });
+  if (!sub.keys || !sub.keys.p256dh || !sub.keys.auth) return res.status(400).json({ error: 'Notisadressen saknar nycklar.' });
+  const lang = req.body.lang === 'en' ? 'en' : 'sv';
+  try {
+    const r = await webpush.sendNotification(sub, JSON.stringify({ title: 'SamMat', body: M(lang, '🍽️ Testnotis: maten är här!', '🍽️ Test notification: the food is here!'), url: '/pushtest' }), { TTL: 60, timeout: 8000 });
+    res.json({ ok: true, status: r.statusCode, host });
+  } catch (e) { res.status(502).json({ error: `Notistjänsten svarade ${e.statusCode || ''} ${String(e.body || e.message || '').slice(0, 160)}`.trim(), host }); }
 });
 
 // Per-IP limit on new orders (spam protection): ORDER_LIMIT per 10 minutes, default 20

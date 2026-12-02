@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>SamMat – webbnotis-test</title>
+  <link rel="icon" href="/favicon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="apple-mobile-web-app-title" content="SamMat" />
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png" />
+  <meta name="theme-color" content="#1e272e" />
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/common.js"></script>
+</head>
+<body>
+  <div class="wrap narrow">
+    <div class="topbar"><a href="/" class="logo">SamMat</a><a href="/admin" data-sv="← Admin" data-en="← Admin">← Admin</a></div>
+    <div class="card prose">
+      <h1 data-sv="Test av webbnotiser" data-en="Web push test">Test av webbnotiser</h1>
+      <p class="muted" data-sv="En testsida. Inget sparas på servern. Notisadressen finns bara i den här webbläsaren och används för en enda testnotis." data-en="A test page. Nothing is stored on the server. The notification address stays in this browser and is used for one test notification.">En testsida.</p>
+      <div id="checks"></div>
+      <p><button id="go" type="button" data-sv="Slå på och skicka testnotis" data-en="Turn on and send a test notification">Slå på och skicka testnotis</button></p>
+      <pre id="log" class="muted" style="white-space:pre-wrap;font-size:.9rem"></pre>
+    </div>
+  </div>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+    const hasPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    const rows = [
+      [L('Öppnad som app (från hemskärmen)', 'Opened as an app (from the Home Screen)'), standalone],
+      [L('Webbläsaren har notisstöd', 'The browser supports push'), hasPush],
+      [L('Tillstånd för notiser', 'Notification permission'), 'Notification' in window ? Notification.permission : L('saknas', 'unavailable')]
+    ];
+    $('checks').innerHTML = '<ul>' + rows.map(([a, b]) => `<li>${a}: <strong>${b === true ? '✓' : b === false ? '✗' : b}</strong></li>`).join('') + '</ul>';
+    const log = (t) => { $('log').textContent += t + '\n'; };
+    const b64 = (s) => { const p = '='.repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
+    $('go').onclick = async () => {
+      $('log').textContent = '';
+      try {
+        if (!hasPush) { log(L('✗ Den här webbläsaren stödjer inte webbnotiser här.', '✗ This browser does not support web push here.')); if (/iPhone|iPad/.test(navigator.userAgent) && !standalone) log(L('På iPhone: lägg SamMat på hemskärmen (Dela → Lägg till på hemskärmen) och öppna därifrån.', 'On iPhone: add SamMat to the Home Screen (Share → Add to Home Screen) and open it from there.')); return; }
+        log(L('1. Ber om tillstånd …', '1. Asking for permission …'));
+        const perm = await Notification.requestPermission();
+        log(L('   Tillstånd: ', '   Permission: ') + perm);
+        if (perm !== 'granted') return;
+        log(L('2. Hämtar nyckel …', '2. Fetching key …'));
+        const { publicKey } = await (await fetch('/api/pushtest/key')).json();
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(publicKey) });
+        log(L('3. Notisadress skapad hos: ', '3. Notification address created at: ') + new URL(sub.endpoint).hostname);
+        log(L('4. Ber servern skicka en testnotis …', '4. Asking the server to send a test notification …'));
+        const r = await fetch('/api/pushtest/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON(), lang: LANG }) });
+        const j = await r.json();
+        log(r.ok ? L('✓ Skickat (svar ', '✓ Sent (answer ') + j.status + L('). Notisen ska dyka upp om några sekunder.', '). The notification should appear in a few seconds.') : '✗ ' + j.error);
+      } catch (e) { log('✗ ' + (e && e.message || e)); }
+    };
+  </script>
+</body>
+</html>
