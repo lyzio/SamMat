@@ -356,18 +356,26 @@
     // ---------- Webhooks ----------
     let hooks = null;
     const EVENT_NAMES = { 'round.created': L('Ny runda', 'New round'), 'round.closed': L('Runda stängd', 'Round closed'), 'food.arrived': L('Maten är här', 'Food is here') };
-    const FORMAT_NAMES = { teams: 'Teams (Workflows)', slack: 'Slack', discord: 'Discord', ntfy: 'ntfy', apprise: 'Apprise', json: 'JSON' };
+    const FORMAT_NAMES = { teams: 'Teams (Workflows)', slack: 'Slack', discord: 'Discord', ntfy: 'ntfy', apprise: 'Apprise', json: 'JSON', signal: L('Signal (grupp, direkt)', 'Signal (group, direct)') };
     async function renderHooks() {
       if (!hooks) hooks = await api('/api/admin/webhooks');
       const rows = hooks.hooks.map((h, i) => `
         <div class="hook" data-i="${i}">
           <div class="row">
-            <div style="flex:3"><label>${L('Adress', 'URL')}</label><input type="text" class="h-url" value="${esc(h.url)}" placeholder="https://…" /></div>
+            <div style="flex:3"><label>${h.format === 'signal' ? L('Signal-API:ts adress', 'Signal API address') : L('Adress', 'URL')}</label><input type="text" class="h-url" value="${esc(h.url)}" placeholder="${h.format === 'signal' ? 'http://signal-api:8080' : 'https://…'}" /></div>
             <div style="max-width:190px"><label>Format</label><select class="h-format">
               ${hooks.formats.map((f) => `<option value="${f}" ${f === h.format ? 'selected' : ''}>${FORMAT_NAMES[f] || f}</option>`).join('')}</select></div>
             <div style="max-width:120px;min-width:90px"><label>${L('Språk', 'Language')}</label><select class="h-lang">
               <option value="sv" ${h.lang !== 'en' ? 'selected' : ''}>Svenska</option><option value="en" ${h.lang === 'en' ? 'selected' : ''}>English</option></select></div>
           </div>
+          ${h.format === 'signal' ? `<div class="row" style="margin-top:8px">
+            <div><label>${L('Avsändarnummer', 'Sender number')}</label><input type="text" class="h-sender" value="${esc(h.sender || '')}" placeholder="+46701234567" /></div>
+            <div style="flex:2"><label>${L('Grupp (group.…)', 'Group (group.…)')}</label><input type="text" class="h-target" value="${esc(h.target || '')}" placeholder="group.ZmVZZ0Fz…=" /></div>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <div><label>${L('Gruppens namn', 'Group name')}</label><input type="text" class="h-gname" value="${esc(h.groupName || '')}" placeholder="Lunchgruppen" /></div>
+            <div style="flex:2"><label>${L('Öppen inbjudningslänk (visas på startsidan)', 'Open invitation link (shown on the start page)')}</label><input type="text" class="h-invite" value="${esc(h.invite || '')}" placeholder="https://signal.group/#…" /></div>
+          </div>` : ''}
           <div class="row" style="margin-top:8px;align-items:center">
             ${hooks.events.map((ev) => `<label class="check" style="margin:0;flex:0 0 auto;min-width:0"><input type="checkbox" class="h-ev" value="${ev}" ${!h.events || h.events.includes(ev) ? 'checked' : ''} /><span>${EVENT_NAMES[ev] || ev}</span></label>`).join('')}
           </div>
@@ -404,6 +412,10 @@
       const collect = () => [...document.querySelectorAll('.hook')].map((d) => ({
         url: d.querySelector('.h-url').value.trim(),
         format: d.querySelector('.h-format').value,
+        sender: d.querySelector('.h-sender') ? d.querySelector('.h-sender').value.trim() : (hooks.hooks[Number(d.dataset.i)] || {}).sender,
+        target: d.querySelector('.h-target') ? d.querySelector('.h-target').value.trim() : (hooks.hooks[Number(d.dataset.i)] || {}).target,
+        groupName: d.querySelector('.h-gname') ? d.querySelector('.h-gname').value.trim() : (hooks.hooks[Number(d.dataset.i)] || {}).groupName,
+        invite: d.querySelector('.h-invite') ? d.querySelector('.h-invite').value.trim() : (hooks.hooks[Number(d.dataset.i)] || {}).invite,
         lang: d.querySelector('.h-lang').value,
         events: [...d.querySelectorAll('.h-ev:checked')].map((c) => c.value),
         locations: [...d.querySelectorAll('.h-loc:checked')].map((c) => Number(c.value)),
@@ -426,7 +438,7 @@
             testEmail = prompt(L('Testa "Maten är här" med en exempelperson. Vilken e-post (t.ex. din egen Teams-adress)?', 'Test "Food is here" with one example person. Which email (e.g. your own Teams address)?'), store.get('sammat_email') || '');
             if (testEmail === null) return;
           }
-          await api('/api/admin/webhooks/test', 'POST', { url: h.url, format: h.format, lang: h.lang, people: h.people, testEmail });
+          await api('/api/admin/webhooks/test', 'POST', { url: h.url, format: h.format, lang: h.lang, people: h.people, testEmail, sender: h.sender, target: h.target, invite: h.invite, groupName: h.groupName });
           alert(L('Testmeddelande skickat.', 'Test message sent.'));
         });
       });

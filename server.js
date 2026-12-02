@@ -864,7 +864,9 @@ app.get('/api/rounds', (req, res) => {
   const rounds = db.prepare(`${ROUND_SELECT} ORDER BY r.event_date, r.is_open DESC, r.created_at DESC`).all();
   const flags = {};
   const list = rounds.map((r) => publicRound({ ...r, name: tr.pick('round', r.id, 'name', r.name, langOf(req), flags) }));
-  res.json({ mailConfigured, locations: listLocations(), companies: listCompanies(), rounds: list, ...autoFlag(flags) });
+  // 2.18.0: open Signal group invitations (from Signal webhooks) for the start page; the page filters them by location/company
+  const invites = getHooks().filter((h) => h.format === 'signal' && h.invite).map((h) => ({ invite: h.invite, name: h.groupName || '', locations: h.locations || [], companies: h.companies || [] }));
+  res.json({ mailConfigured, locations: listLocations(), companies: listCompanies(), invites, rounds: list, ...autoFlag(flags) });
 });
 
 const createLog = new Map(); // ip -> [timestamps]
@@ -2117,7 +2119,10 @@ const flowAuthConfigured = () => Boolean(FLOW_AUTH.tenant && FLOW_AUTH.clientId 
 async function postHook(h, event, r, extra) {
   const text = EVENT_TEXT[event](r, extra, h.lang === 'en' ? 'en' : 'sv');
   let { u, headers } = hookTarget(h.url); let payload;
-  if (h.format === 'ntfy') {
+  if (h.format === 'signal') {
+    if (!/\/v2\/send\/?$/.test(u.pathname)) u = new URL(`${u.origin}${u.pathname.replace(/\/+$/, '')}/v2/send`);
+    payload = { message: text, number: h.sender, recipients: [h.target] };
+  } else if (h.format === 'ntfy') {
     // ntfy JSON publishing: POST to the server root with the topic in the body (handles å/ä/ö and emoji)
     const parts = u.pathname.split('/').filter(Boolean);
     const topic = parts.pop();
@@ -2142,7 +2147,8 @@ async function postHook(h, event, r, extra) {
         : (h.lang === 'en' ? 'the workflow only accepts signed-in users. Set "Who can trigger the flow?" to "Anyone", or set FLOW_TENANT_ID/FLOW_CLIENT_ID/FLOW_CLIENT_SECRET (see the docs).'
           : 'arbetsflödet tar bara emot inloggade användare. Ändra "Vem kan utlösa arbetsflödet?" till "Vem som helst", eller sätt FLOW_TENANT_ID/FLOW_CLIENT_ID/FLOW_CLIENT_SECRET (se dokumentationen).')}`);
     }
-    throw new Error(`HTTP ${res.status}`);
+    let why = ''; if (h.format === 'signal') { try { const t = await res.text(); try { const j = JSON.parse(t); why = String(j.error || j.message || t); } catch { why = t; } } catch { /* ignore */ } why = why.replace(/\s+/g, ' ').trim().slice(0, 200); }
+    throw new Error(`HTTP ${res.status}${why ? ': ' + why : ''}`);
   }
 }
 
@@ -2534,17 +2540,28 @@ function signalTargetProblem(target) {
   if (m[1].length % 4 !== 0) return 'Gruppens id ser avkortat ut. Det ska vara hela texten från group. till och med ett eventuellt = på slutet.';
   return null;
 }
-const HOOK_FORMATS = ['teams', 'slack', 'discord', 'ntfy', 'apprise', 'json'];
+const HOOK_FORMATS = ['teams', 'slack', 'discord', 'ntfy', 'apprise', 'json', 'signal'];
+// 2.18.0: a Signal group as a webhook: API address, sender number, group id, name and an optional open invitation link
+function signalHookFields(h) {
+  const sender = clean(h.sender, 30); const target = clean(h.target, 200); const invite = clean(h.invite, 300); const groupName = clean(h.groupName, 80);
+  if (!sender) return { error: 'Ange avsändarnumret för Signal-webhooken.' };
+  if (!/^group\./.test(target)) return { error: 'Signal-webhooken kan bara skicka till en grupp (group.…).' };
+  const tp = signalTargetProblem(target); if (tp) return { error: tp };
+  if (invite && !/^https:\/\/\S+$/.test(invite)) return { error: 'Inbjudningslänken måste börja med https://' };
+  return { sender, target, invite, groupName };
+}
 const HOOK_EVENTS = Object.keys(EVENT_TEXT);
 app.get('/api/admin/webhooks', requireAdmin, (req, res) => res.json({ hooks: getHooks(), formats: HOOK_FORMATS, events: HOOK_EVENTS, locations: listLocations(), companies: listCompanies() }));
 app.put('/api/admin/webhooks', requireAdmin, (req, res) => {
   const list = Array.isArray(req.body.hooks) ? req.body.hooks : [];
   const hooks = [];
   for (const h of list.slice(0, 10)) {
-    const url = clean(h.url, 1000);
+    const isSignal = h.format === 'signal';
+    const url = isSignal ? cleanChannelAddress('signal', clean(h.url, 1000)) : clean(h.url, 1000);
     if (!/^https?:\/\/\S+$/.test(url)) return res.status(400).json({ error: `Ogiltig adress (måste börja med http:// eller https://): ${url.slice(0, 50)}` });
+    let sig = {}; if (isSignal) { sig = signalHookFields(h); if (sig.error) return res.status(400).json({ error: sig.error }); }
     hooks.push({
-      url, format: HOOK_FORMATS.includes(h.format) ? h.format : 'json', lang: h.lang === 'en' ? 'en' : 'sv', people: Boolean(h.people),
+      ...sig, url, format: HOOK_FORMATS.includes(h.format) ? h.format : 'json', lang: h.lang === 'en' ? 'en' : 'sv', people: Boolean(h.people),
       events: Array.isArray(h.events) ? h.events.filter((e) => HOOK_EVENTS.includes(e)) : HOOK_EVENTS,
       locations: Array.isArray(h.locations) ? h.locations.map(toInt).filter((l) => db.prepare('SELECT 1 FROM locations WHERE id = ?').get(l)) : [],
       companies: Array.isArray(h.companies) ? h.companies.map(toInt).filter((c) => db.prepare('SELECT 1 FROM companies WHERE id = ?').get(c)) : []
@@ -2559,7 +2576,8 @@ app.post('/api/admin/webhooks/test', requireAdmin, async (req, res) => {
   const fake = { slug: 'test', name: 'Testrunda', place_name: 'Pizzeria Test', creator_name: 'SamMat', event_date: todayStr(),
     close_at: null, food_eta: '12:00', is_open: 1 };
   try {
-    const h = { url, format: HOOK_FORMATS.includes(req.body.format) ? req.body.format : 'json', lang: req.body.lang === 'en' ? 'en' : 'sv', people: Boolean(req.body.people) };
+    const h = { url: req.body.format === 'signal' ? cleanChannelAddress('signal', url) : url, format: HOOK_FORMATS.includes(req.body.format) ? req.body.format : 'json', lang: req.body.lang === 'en' ? 'en' : 'sv', people: Boolean(req.body.people) };
+    if (h.format === 'signal') { const sg = signalHookFields(req.body); if (sg.error) return res.status(400).json({ error: sg.error }); Object.assign(h, sg); }
     if (h.people && ['teams', 'json'].includes(h.format)) {
       // Test the per-person loop: "food is here" with one example person (the address given in the test, or a placeholder)
       const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(req.body.testEmail || '')) ? String(req.body.testEmail) : 'test@example.com';

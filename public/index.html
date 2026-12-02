@@ -42,6 +42,9 @@
       const rounds = data.rounds.filter((r) => (!sel || !r.locationId || String(r.locationId) === sel)
         && (!selC || !r.companyId || String(r.companyId) === selC));
       const selName = [sel ? locs.find((l) => String(l.id) === sel).name : '', selC ? comps.find((c) => String(c.id) === selC).name : ''].filter(Boolean).join(' · ');
+      // 2.18.0: open Signal group invitations that fit the chosen location/company
+      const invs = (data.invites || []).filter((v) => (!sel || !v.locations.length || v.locations.includes(Number(sel))) && (!selC || !v.companies.length || v.companies.includes(Number(selC))));
+      const inviteHtml = invs.length ? invs.map((v) => `<p class="muted invite" style="margin:10px 0">💬 ${L('Gå med i gruppen', 'Join the group')} <a href="${esc(v.invite)}" target="_blank" rel="noopener">${esc(v.name || 'Signal')}</a> ${L('för att få notiser om öppnade lunchrundor samt aviseringar', 'to get notifications about opened lunch rounds and alerts')}</p>`).join('') : '';
       const item = (r) => `
         <a class="round-item ${r.isOpen ? '' : 'closed'}" href="/r/${esc(r.slug)}">
           <h2>${esc(r.title)}${r.isToday ? '' : ` <span class="date-tag">${esc(dayWord(r.eventDate))}</span>`}</h2>
@@ -69,6 +72,7 @@
              <p class="muted">${L('Sugen? Starta en – du får en länk att dela och en PIN-kod för att hantera den.', 'Hungry? Start one – you get a link to share and a PIN code to manage it.')}</p>
              <a class="cta" href="/ny">+ ${L('Starta en sambeställning', 'Start a group order')}</a>
            </div>`;
+      if (inviteHtml) appEl.insertAdjacentHTML('beforeend', inviteHtml);
     }
 
     // Location and company pickers (each only when the admin has added any)

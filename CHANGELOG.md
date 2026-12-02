@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.18.0 – 2026-12-02
+- New webhook format **Signal (group, direct)**: SamMat sends straight to your Signal API (address, sender number, a `group.…` id), so Apprise is not needed. Groups only. Same checks as the Signal channel (cut-off group ids are refused, `signal://` addresses are accepted), and a failed test shows what the service answered.
+- A Signal webhook can hold the group's name and its **open invitation link**. The start page then shows "Gå med i gruppen … för att få notiser om öppnade lunchrundor samt aviseringar" with the link, only when the webhook's location/company filter fits the chosen filter.
+
 ## 2.17.1 – 2026-12-02
 - "No fee" on a round now means only that the organiser does not forward the notification fees to the site owner (the fee box and the fee mail are hidden). People still pay the notification price as usual. Before, the mark wrongly made notifications free for people.
 - `/admin`: when you press "Add" under Webhooks, the new row is scrolled into view and focused.
