@@ -214,6 +214,22 @@ if (!VERIFY) db.prepare('UPDATE orders SET verified_at = ? WHERE verified_at IS 
 // An order that counts: not cancelled and confirmed
 const LIVE = 'cancelled_at IS NULL AND verified_at IS NOT NULL';
 
+// v2.14.0: nr = internal arrival number (never shown, stable); num = the number people see, given when ordering closes
+const hadNum = db.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'num');
+addCols('orders', [['num', 'INTEGER'], ['size_text', "TEXT NOT NULL DEFAULT ''"]]);
+if (!hadNum) db.exec('UPDATE orders SET num = nr'); // orders from before keep the numbers they have
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS orders_num ON orders (round_id, num) WHERE num IS NOT NULL');
+addCols('rounds', [['max_orders', 'INTEGER']]);
+db.exec(`CREATE TABLE IF NOT EXISTS place_sizes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  place_id INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  price INTEGER NOT NULL DEFAULT 0 CHECK (price >= 0),
+  is_default INTEGER NOT NULL DEFAULT 0,
+  applies_to TEXT
+)`);
+addCols('favorites', [['size', "TEXT NOT NULL DEFAULT ''"]]);
+
 const splitDomains = (s) => String(s || '').split(',').map((d) => d.trim()).filter(Boolean);
 const listCompanies = () => db.prepare('SELECT id, name, domains FROM companies ORDER BY name COLLATE NOCASE').all()
   .map((c) => ({ ...c, domains: splitDomains(c.domains) }));
@@ -273,7 +289,11 @@ function money(o, shares) {
   return { food, share, owed, paid, outstanding: Math.max(0, owed - paid), isPaid: owed > 0 && paid >= owed };
 }
 // For the restaurant: dish, add-ons, removals. Drinks are listed separately at the bottom of the order list.
-const orderText = (o) => [o.item_name, o.addons_text, o.removals_text].filter(Boolean).join(' - ');
+// Size is only written when it is not the standard one (size_text is empty for the standard size)
+const orderText = (o) => [o.item_name, o.size_text, o.addons_text, o.removals_text].filter(Boolean).join(' - ');
+// "#3 " once the round has been numbered, otherwise nothing
+const tag = (o) => (o.num ? `#${o.num} ` : '');
+const who = (o) => (o.num ? `#${o.num}` : o.customer_name);
 // For the person: everything, drinks included
 const orderTextFull = (o) => orderText(o) + (o.extras_text ? ` + ${o.extras_text}` : '');
 // "3× Coca-Cola (#1, #4×2)" – drinks summed over orders
@@ -282,13 +302,13 @@ function drinkLines(orders) {
   for (const o of orders) {
     for (const x of JSON.parse(o.extras || '[]')) {
       const g = m.get(x.name) || { n: 0, who: [] };
-      g.n += x.qty; g.who.push(`#${o.nr}${x.qty > 1 ? '×' + x.qty : ''}`);
+      g.n += x.qty; g.who.push(`${who(o)}${x.qty > 1 ? '×' + x.qty : ''}`);
       m.set(x.name, g);
     }
   }
   return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], 'sv')).map(([name, g]) => `${g.n}× ${name} (${g.who.join(', ')})`);
 }
-const orderLine = (o) => `#${o.nr} (${o.customer_name}) ${orderText(o)}`;
+const orderLine = (o) => `${tag(o)}(${o.customer_name}) ${orderText(o)}`;
 const swishDigits = (n) => String(n).replace(/\D/g, '');
 const cleanSwish = (v) => clean(v, 20).replace(/[^\d+ ]/g, '').trim();
 const cleanEta = (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')) ? String(v) : '');
@@ -351,14 +371,32 @@ const ROUND_SELECT = `SELECT r.*, p.name AS place_name, p.location_id, l.name AS
   LEFT JOIN companies co ON co.id = r.company_id`;
 const getRoundBySlug = (slug) => db.prepare(`${ROUND_SELECT} WHERE r.slug = ?`).get(clean(slug, 12).toLowerCase());
 const getRoundById = (id) => db.prepare(`${ROUND_SELECT} WHERE r.id = ?`).get(id);
-const ordersOf = (roundId) => db.prepare(`SELECT * FROM orders WHERE round_id = ? AND ${LIVE} ORDER BY nr`).all(roundId);
-const allOrdersOf = (roundId) => db.prepare('SELECT * FROM orders WHERE round_id = ? ORDER BY nr').all(roundId);
+const BY_NUM = 'ORDER BY (num IS NULL), num, nr';
+const ordersOf = (roundId) => db.prepare(`SELECT * FROM orders WHERE round_id = ? AND ${LIVE} ${BY_NUM}`).all(roundId);
+
+// Numbers are given when ordering closes: live orders without a number get the next free ones, identical orders next to each other
+// (dish, size, add-ons, removals, name). Numbers already given never change.
+const sv = (a, b) => String(a).localeCompare(String(b), 'sv');
+function numberOrders(roundId) {
+  const rows = db.prepare(`SELECT * FROM orders WHERE round_id = ? AND ${LIVE} AND num IS NULL`).all(roundId);
+  if (!rows.length) return;
+  rows.sort((a, b) => sv(a.item_name, b.item_name) || sv(a.size_text, b.size_text) || sv(a.addons_text, b.addons_text)
+    || sv(a.removals_text, b.removals_text) || sv(a.customer_name, b.customer_name) || a.nr - b.nr);
+  db.transaction(() => {
+    let n = (db.prepare('SELECT MAX(num) AS m FROM orders WHERE round_id = ?').get(roundId).m || 0) + 1;
+    for (const o of rows) db.prepare('UPDATE orders SET num = ? WHERE id = ?').run(n++, o.id);
+  })();
+}
+const numberIfClosed = (r) => { if (!r.is_open) numberOrders(r.id); };
+const allOrdersOf = (roundId) => db.prepare(`SELECT * FROM orders WHERE round_id = ? ${BY_NUM}`).all(roundId);
 
 function menuFor(placeId) {
   const options = db.prepare('SELECT id, kind, name, price, applies_to FROM place_options WHERE place_id = ? ORDER BY id').all(placeId)
     .map((o) => ({ id: o.id, kind: o.kind, name: o.name, price: o.price, appliesTo: o.applies_to ? JSON.parse(o.applies_to) : null }));
   const items = db.prepare('SELECT id, name, price, category FROM menu_items WHERE place_id = ? ORDER BY name COLLATE NOCASE').all(placeId);
   return {
+    sizes: db.prepare('SELECT id, name, price, is_default, applies_to FROM place_sizes WHERE place_id = ? ORDER BY id').all(placeId)
+      .map((s) => ({ id: s.id, name: s.name, price: s.price, isDefault: Boolean(s.is_default), appliesTo: s.applies_to ? JSON.parse(s.applies_to) : null })),
     menu: items.filter((m) => m.category !== 'drink').map(({ id, name, price }) => ({ id, name, price })),
     drinks: items.filter((m) => m.category === 'drink').map(({ id, name, price }) => ({ id, name, price })),
     addons: options.filter((o) => o.kind === 'addon'),
@@ -366,6 +404,14 @@ function menuFor(placeId) {
   };
 }
 const optionFits = (o, itemId) => !o.appliesTo || o.appliesTo.includes(itemId);
+
+// Orders that take a place: everything not cancelled (also unconfirmed ones)
+const countActive = (roundId) => db.prepare('SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND cancelled_at IS NULL').get(roundId).n;
+function parseMax(v) {
+  if (v === null || v === undefined || v === '') return { value: null };
+  const n = toInt(v);
+  return n >= 1 && n <= 500 ? { value: n } : { error: 'Ogiltigt maxantal.' };
+}
 
 // Public view of a round (no PIN, no Swish number)
 function publicRound(r) {
@@ -393,6 +439,8 @@ function publicRound(r) {
     sharedCost: r.shared_cost,
     sharedLabel: r.shared_label,
     orderCount: db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND ${LIVE}`).get(r.id).n,
+    maxOrders: r.max_orders || null,
+    full: Boolean(r.max_orders && countActive(r.id) >= r.max_orders),
     createdAt: r.created_at
   };
 }
@@ -427,6 +475,8 @@ function locOrder(o, placeId, lang, flags) {
   if (!tr.on) return o;
   const items = new Map(db.prepare('SELECT id, name FROM menu_items WHERE place_id = ?').all(placeId).map((x) => [x.name, x.id]));
   const opts = new Map(db.prepare('SELECT id, name FROM place_options WHERE place_id = ?').all(placeId).map((x) => [x.name, x.id]));
+  const sizesM = new Map(db.prepare('SELECT id, name FROM place_sizes WHERE place_id = ?').all(placeId).map((x) => [x.name, x.id]));
+  const size = (n) => (n && sizesM.has(n) ? tr.pick('size', sizesM.get(n), 'name', n, lang, flags) : n);
   const item = (n) => (items.has(n) ? tr.pick('item', items.get(n), 'name', n, lang, flags) : n);
   const opt = (n) => (opts.has(n) ? tr.pick('option', opts.get(n), 'name', n, lang, flags) : n);
   const parts = (s) => (s ? s.split(', ').map(opt).join(', ') : '');
@@ -436,7 +486,7 @@ function locOrder(o, placeId, lang, flags) {
   if (own && removals.endsWith(own)) removals = removals.slice(0, -own.length).replace(/, $/, '');
   else own = '';
   const extras = JSON.parse(o.extras || '[]').map((x) => ({ ...x, name: item(x.name) }));
-  return { ...o, item_name: item(o.item_name), addons_text: parts(o.addons_text),
+  return { ...o, item_name: item(o.item_name), size_text: size(o.size_text), addons_text: parts(o.addons_text),
     removals_text: [parts(removals), own].filter(Boolean).join(', '),
     extras_text: extras.length ? extras.map((x) => `${x.qty}× ${x.name}`).join(', ') : o.extras_text };
 }
@@ -594,7 +644,8 @@ const ERR_EN = {
   'Påminnelsetid har redan passerat.': 'The reminder time has already passed.',
   'Påminnelsetid ligger för långt fram.': 'The reminder time is too far ahead.',
   'Ogiltig påminnelsetid.': 'Invalid reminder time.',
-  'Beställningen är stängd.': 'Ordering is closed.'
+  'Beställningen är stängd.': 'Ordering is closed.',
+  'Ogiltigt maxantal.': 'Invalid maximum.'
 };
 function errorToEn(msg) {
   if (ERR_EN[msg]) return ERR_EN[msg];
@@ -784,12 +835,14 @@ app.post('/api/rounds', async (req, res) => {
   const sharedCost = Math.max(0, Math.min(100000, toInt(req.body.sharedCost) || 0));
   const sharedLabel = clean(req.body.sharedLabel, 40);
   const payRemindHours = [0, 2, 4, 24, 48].includes(toInt(req.body.payRemindHours)) ? toInt(req.body.payRemindHours) : 0;
+  const maxOrders = parseMax(req.body.maxOrders);
 
   if (!place) return res.status(400).json({ error: 'Välj ett ställe.' });
   if (!creatorName) return res.status(400).json({ error: 'Ange ditt namn.' });
   if (swishDigits(swishNumber).length < 8) return res.status(400).json({ error: 'Ange ditt Swish-nummer.' });
   if (creatorEmail && !isEmail(creatorEmail)) return res.status(400).json({ error: 'Ogiltig e-postadress.' });
   if (mailOrders && !creatorEmail) return res.status(400).json({ error: 'Ange din e-post för att få orderlistan mejlad.' });
+  if (maxOrders.error) return res.status(400).json({ error: maxOrders.error });
   if (close.error) return res.status(400).json({ error: close.error });
   if (eventDate.error) return res.status(400).json({ error: eventDate.error });
   if (reminder.error) return res.status(400).json({ error: reminder.error });
@@ -800,10 +853,10 @@ app.post('/api/rounds', async (req, res) => {
   const pin = newPin();
   const info = db.prepare(`
     INSERT INTO rounds (slug, pin, name, place_id, swish_number, creator_name, creator_email, food_eta, close_at, mail_orders,
-                        event_date, reminder_at, confirm, pay_mode, shared_cost, shared_label, pay_remind_hours, company_id, lang, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        event_date, reminder_at, confirm, pay_mode, shared_cost, shared_label, pay_remind_hours, company_id, lang, max_orders, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(slug, pin, name, placeId, swishNumber, creatorName, creatorEmail, foodEta, close.value, mailOrders ? 1 : 0,
-    eventDate.value, reminder.value, confirm ? 1 : 0, payMode, sharedCost, sharedLabel, payRemindHours, companyId, langOf(req), new Date().toISOString());
+    eventDate.value, reminder.value, confirm ? 1 : 0, payMode, sharedCost, sharedLabel, payRemindHours, companyId, langOf(req), maxOrders.value, new Date().toISOString());
   recent.push(now);
   createLog.set(req.ip, recent);
 
@@ -829,7 +882,8 @@ app.get('/api/rounds/:slug', (req, res) => {
   const m = menuFor(r.place_id);
   const items = (list) => list.map((x) => ({ ...x, name: tr.pick('item', x.id, 'name', x.name, lang, flags) }));
   const opts = (list) => list.map((x) => ({ ...x, name: tr.pick('option', x.id, 'name', x.name, lang, flags) }));
-  const menu = { menu: items(m.menu), drinks: items(m.drinks), addons: opts(m.addons), removals: opts(m.removals) };
+  const menu = { menu: items(m.menu), drinks: items(m.drinks), addons: opts(m.addons), removals: opts(m.removals),
+    sizes: m.sizes.map((x) => ({ ...x, name: tr.pick('size', x.id, 'name', x.name, lang, flags) })) };
   const names = new Map([...m.menu].map((x, i) => [x.name, menu.menu[i].name]));
   res.json({ ...publicRound(locRound(r, lang, flags)), ...menu, board: board.map((b) => ({ ...b, item: names.get(b.item) || b.item })),
     canManage: canManage(req, r), ...autoFlag(flags) });
@@ -849,7 +903,7 @@ function orderRateOk(req) {
 
 // Validates an order body against the round's menu. Returns { error } or the order fields.
 function buildOrder(req, r) {
-  const { menu, drinks, addons: allAddons, removals: allRemovals } = menuFor(r.place_id);
+  const { menu, drinks, addons: allAddons, removals: allRemovals, sizes: allSizes } = menuFor(r.place_id);
   const b = req.body;
   const customerName = clean(b.customerName, 40);
   const email = clean(b.email, 120).toLowerCase();
@@ -870,6 +924,9 @@ function buildOrder(req, r) {
 
   const addons = allAddons.filter((a) => addonIds.includes(a.id) && optionFits(a, item.id));
   const removals = allRemovals.filter((x) => removalIds.includes(x.id) && optionFits(x, item.id));
+  // Size: one per dish if the dish has sizes; the standard one if none is chosen
+  const sizes = allSizes.filter((x) => optionFits(x, item.id));
+  const size = sizes.length ? (sizes.find((x) => x.id === toInt(b.sizeId)) || sizes.find((x) => x.isDefault) || sizes[0]) : null;
   // Drinks: [{ id, qty }], 1–10 each
   const extras = [];
   for (const e of Array.isArray(b.extras) ? b.extras : []) {
@@ -877,14 +934,15 @@ function buildOrder(req, r) {
     const qty = Math.max(0, Math.min(10, toInt(e.qty) || 0));
     if (d && qty) extras.push({ id: d.id, name: d.name, qty, price: d.price });
   }
-  const totalPrice = item.price + addons.reduce((s2, a) => s2 + a.price, 0) + extras.reduce((s2, x) => s2 + x.price * x.qty, 0);
+  const totalPrice = item.price + (size ? size.price : 0) + addons.reduce((s2, a) => s2 + a.price, 0) + extras.reduce((s2, x) => s2 + x.price * x.qty, 0);
   return {
-    customerName, email, item, addons, removals, customRemoval, extras, totalPrice,
+    customerName, email, item, addons, removals, customRemoval, extras, totalPrice, size,
+    sizeText: size && !(size.isDefault || size === sizes[0] && !sizes.some((x) => x.isDefault)) ? size.name : '',
     addonsText: addons.map((a) => a.name).join(', '),
     removalsText: [...removals.map((x) => x.name), ...(customRemoval ? [customRemoval] : [])].join(', '),
     extrasText: extras.map((x) => `${x.qty}× ${x.name}`).join(', '),
     extrasJson: JSON.stringify(extras.map(({ name, qty, price }) => ({ name, qty, price }))),
-    selection: JSON.stringify({ menuItemId: item.id, addonIds: addons.map((a) => a.id), removalIds: removals.map((x) => x.id),
+    selection: JSON.stringify({ menuItemId: item.id, sizeId: size ? size.id : null, addonIds: addons.map((a) => a.id), removalIds: removals.map((x) => x.id),
       extras: extras.map(({ id, qty }) => ({ id, qty })), customRemoval })
   };
 }
@@ -894,12 +952,12 @@ function saveFavorite(r, o, remember) {
   const ek = emailHash(o.email);
   if (remember) {
     db.prepare(`
-      INSERT INTO favorites (email_hash, place_id, name_lc, item_name, addons, removals, custom, extras, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(email_hash, place_id) DO UPDATE SET name_lc = excluded.name_lc, item_name = excluded.item_name,
+      INSERT INTO favorites (email_hash, place_id, name_lc, item_name, addons, removals, custom, extras, updated_at, size)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(email_hash, place_id) DO UPDATE SET name_lc = excluded.name_lc, item_name = excluded.item_name, size = excluded.size,
         addons = excluded.addons, removals = excluded.removals, custom = excluded.custom, extras = excluded.extras, updated_at = excluded.updated_at
     `).run(ek, r.place_id, o.customerName.toLowerCase(), o.item.name, JSON.stringify(o.addons.map((a) => a.name)),
-      JSON.stringify(o.removals.map((x) => x.name)), o.customRemoval, JSON.stringify(o.extras.map(({ name, qty }) => ({ name, qty }))), new Date().toISOString());
+      JSON.stringify(o.removals.map((x) => x.name)), o.customRemoval, JSON.stringify(o.extras.map(({ name, qty }) => ({ name, qty }))), new Date().toISOString(), o.size ? o.size.name : '');
   } else {
     db.prepare('DELETE FROM favorites WHERE email_hash = ? AND place_id = ?').run(ek, r.place_id);
   }
@@ -944,8 +1002,11 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
   if (!orderRateOk(req)) return res.status(429).json({ error: T(req, 'För många beställningar på kort tid. Vänta en stund.', 'Too many orders in a short time. Please wait a moment.') });
   const o = buildOrder(req, r);
   if (o.error) return res.status(400).json({ error: o.error });
+  if (r.max_orders && countActive(r.id) >= r.max_orders) {
+    return res.status(400).json({ error: T(req, `Rundan är full (${r.max_orders} beställningar).`, `The round is full (${r.max_orders} orders).`), full: true });
+  }
 
-  // Number per round, never reused (a deleted #3 stays a gap)
+  // Internal arrival number per round, never reused (the number people see is given when ordering closes)
   const payToken = newToken();
   let nr, orderId;
   db.transaction(() => {
@@ -954,10 +1015,10 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
     const now = new Date().toISOString();
     orderId = Number(db.prepare(`
       INSERT INTO orders (round_id, nr, customer_name, email, item_name, base_price, addons_text, removals_text, extras_text, extras,
-                          selection, lang, total_price, pay_token, confirmed_at, created_at, verified_at, verify_token)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          selection, lang, total_price, pay_token, confirmed_at, created_at, verified_at, verify_token, size_text)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(r.id, nr, o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson,
-      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? now : null, now, VERIFY ? null : now, VERIFY ? newToken() : null).lastInsertRowid);
+      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? now : null, now, VERIFY ? null : now, VERIFY ? newToken() : null, o.sizeText).lastInsertRowid);
   })();
   saveFavorite(r, o, req.body.remember);
 
@@ -973,7 +1034,7 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
   const title = roundTitle(locRound(r, lang, flags));
   res.status(201).json({
     ...autoFlag(flags),
-    nr, editToken: payToken, closeAt: r.close_at, needsVerify: VERIFY, verifySent,
+    nr: null, editToken: payToken, closeAt: r.close_at, needsVerify: VERIFY, verifySent,
     payMode: r.pay_mode, payToken: r.pay_mode === 'before' && !VERIFY ? payToken : undefined, mailConfigured,
     customerName: o.customerName, email: o.email, title, foodEta: r.food_eta, eventDate: r.event_date,
     isToday: r.event_date === todayStr(), reminderAt: r.reminder_sent_at ? null : r.reminder_at, confirm: Boolean(r.confirm),
@@ -988,7 +1049,7 @@ function ownOrderView(o, r, lang) {
   const shown = locOrder(o, r.place_id, lang, flags);
   return {
     ...autoFlag(flags),
-    nr: o.nr, cancelled: Boolean(o.cancelled_at), verified: Boolean(o.verified_at), canEdit: Boolean(r.is_open), closeAt: r.close_at, slug: r.slug,
+    nr: o.num, cancelled: Boolean(o.cancelled_at), verified: Boolean(o.verified_at), canEdit: Boolean(r.is_open), closeAt: r.close_at, slug: r.slug,
     customerName: o.customer_name, email: o.email, text: orderTextFull(shown), totalPrice: o.total_price,
     selection: o.selection ? JSON.parse(o.selection) : null, creatorName: r.creator_name, photo: photoSrc(o.photo)
   };
@@ -1006,11 +1067,14 @@ app.put('/api/order/:token', async (req, res) => {
   if (!r.is_open) return res.status(400).json({ error: T(req, `Beställningen är stängd – kontakta ${r.creator_name}.`, `Ordering is closed – contact ${r.creator_name}.`) });
   const o = buildOrder(req, r);
   if (o.error) return res.status(400).json({ error: o.error });
+  if (old.cancelled_at && r.max_orders && countActive(r.id) >= r.max_orders) {
+    return res.status(400).json({ error: T(req, `Rundan är full (${r.max_orders} beställningar).`, `The round is full (${r.max_orders} orders).`), full: true });
+  }
   db.prepare(`
     UPDATE orders SET customer_name = ?, email = ?, item_name = ?, base_price = ?, addons_text = ?, removals_text = ?, extras_text = ?,
-      extras = ?, selection = ?, total_price = ?, final_price = NULL, cancelled_at = NULL, lang = ?, updated_at = ? WHERE id = ?
+      extras = ?, selection = ?, total_price = ?, final_price = NULL, cancelled_at = NULL, lang = ?, updated_at = ?, size_text = ? WHERE id = ?
   `).run(o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson, o.selection,
-    o.totalPrice, langOf(req), new Date().toISOString(), old.id);
+    o.totalPrice, langOf(req), new Date().toISOString(), o.sizeText, old.id);
   saveFavorite(r, o, req.body.remember);
   // A new address has to be confirmed again; other changes keep the status
   let verifySent;
@@ -1039,7 +1103,7 @@ function verifyView(order, round, lang) {
   const o = locOrder(order, round.place_id, lang, flags);
   return {
     ...autoFlag(flags),
-    orderNumber: o.nr, customerName: o.customer_name, title: roundTitle(r), placeName: r.place_name, orderText: orderTextFull(o),
+    orderNumber: o.num, customerName: o.customer_name, title: roundTitle(r), placeName: r.place_name, orderText: orderTextFull(o),
     verified: Boolean(o.verified_at), cancelled: Boolean(o.cancelled_at), canChange: Boolean(r.is_open), creatorName: r.creator_name,
     roundLink: `/r/${r.slug}`, editLink: `/r/${r.slug}/andra/${o.pay_token}`,
     payLink: r.pay_mode === 'before' && o.verified_at && !o.cancelled_at ? `/pay/${o.pay_token}` : null
@@ -1084,19 +1148,20 @@ app.post('/api/rounds/:slug/last', (req, res) => {
   if (!isEmail(email) || !name) return res.json({ found: false });
   const f = db.prepare('SELECT * FROM favorites WHERE email_hash = ? AND place_id = ? AND name_lc = ?').get(emailHash(email), r.place_id, name);
   if (!f) return res.json({ found: false });
-  const { menu, drinks, addons, removals } = menuFor(r.place_id);
+  const { menu, drinks, addons, removals, sizes } = menuFor(r.place_id);
   const item = menu.find((m) => m.name === f.item_name);
+  const favSize = sizes.find((x) => x.name === f.size && optionFits(x, item?.id));
   if (!item) return res.json({ found: false });
   const pick = (list, names) => list.filter((x) => JSON.parse(names).includes(x.name) && optionFits(x, item.id)).map((x) => x.id);
   const favExtras = JSON.parse(f.extras || '[]').map((e) => ({ d: drinks.find((x) => x.name === e.name), qty: e.qty })).filter((e) => e.d);
   const flags = {};
-  const shown = locOrder({ item_name: f.item_name, addons_text: JSON.parse(f.addons).join(', '),
+  const shown = locOrder({ item_name: f.item_name, size_text: favSize && !favSize.isDefault ? favSize.name : '', addons_text: JSON.parse(f.addons).join(', '),
     removals_text: [...JSON.parse(f.removals), ...(f.custom ? [f.custom] : [])].join(', '), selection: JSON.stringify({ customRemoval: f.custom }),
     extras: JSON.stringify(favExtras.map((e) => ({ name: e.d.name, qty: e.qty }))), extras_text: favExtras.map((e) => `${e.qty}× ${e.d.name}`).join(', ') },
   r.place_id, langOf(req), flags);
   res.json({
     ...autoFlag(flags),
-    found: true, itemName: shown.item_name, menuItemId: item.id,
+    found: true, itemName: shown.item_name, menuItemId: item.id, sizeId: favSize ? favSize.id : null,
     addonIds: pick(addons, f.addons), removalIds: pick(removals, f.removals), custom: f.custom, updatedAt: f.updated_at,
     extras: favExtras.map((e) => ({ id: e.d.id, qty: e.qty })),
     label: orderTextFull(shown)
@@ -1137,7 +1202,7 @@ app.get('/api/pay/:token', async (req, res) => {
   const ol = locOrder(o, r.place_id, langOf(req), flags);
   res.json({
     ...autoFlag(flags),
-    orderNumber: o.nr, customerName: o.customer_name, placeName: r.place_name, title: roundTitle(rl),
+    orderNumber: o.num, customerName: o.customer_name, placeName: r.place_name, title: roundTitle(rl),
     orderText: orderTextFull(ol), amount: sw.amount, estimated: o.total_price, paid: mo.isPaid || o.cancelled_at != null,
     food: mo.food, share: mo.share, sharedLabel: rl.shared_label, alreadyPaid: mo.paid, owed: mo.owed,
     swishNumber: r.swish_number, swishMessage: sw.message, swishAppUrl: sw.appUrl, qrSvg
@@ -1152,7 +1217,7 @@ function answerView(order, round, lang) {
   const o = locOrder(order, round.place_id, lang, flags);
   return {
     ...autoFlag(flags),
-    orderNumber: o.nr, customerName: o.customer_name, title: roundTitle(r), placeName: r.place_name,
+    orderNumber: o.num, customerName: o.customer_name, title: roundTitle(r), placeName: r.place_name,
     eventDate: r.event_date, foodEta: r.food_eta, orderText: orderTextFull(o), editLink: `/r/${r.slug}/andra/${o.pay_token}`,
     confirmed: Boolean(o.confirmed_at), cancelled: Boolean(o.cancelled_at), canChange: Boolean(r.is_open),
     creatorName: r.creator_name, roundLink: `/r/${r.slug}`, payMode: r.pay_mode, paid: (o.paid_amount || 0) > 0
@@ -1191,7 +1256,7 @@ app.get('/api/rounds/:slug/manage', requireRound, (req, res) => {
     mailConfigured,
     round: manageRound(req.round),
     orders: (() => { const sh = sharesFor(req.round.id); return allOrdersOf(req.round.id).map((o) => ({ ...money(o, sh),
-      order_number: o.nr, customer_name: o.customer_name, email: o.email, item_name: o.item_name,
+      order_number: o.num, ref: o.nr, size_text: o.size_text, customer_name: o.customer_name, email: o.email, item_name: o.item_name,
       addons_text: o.addons_text, removals_text: o.removals_text, extras_text: o.extras_text, extras: JSON.parse(o.extras || '[]'),
       updated_at: o.updated_at, total_price: o.total_price,
       final_price: o.final_price, paid_amount: o.paid_amount, food_mail_at: o.food_mail_at, pay_mail_at: o.pay_mail_at, created_at: o.created_at,
@@ -1239,6 +1304,11 @@ app.patch('/api/rounds/:slug', requireRound, (req, res) => {
   if ('confirm' in b) set.confirm = b.confirm ? 1 : 0;
   if ('payMode' in b) set.pay_mode = b.payMode === 'before' ? 'before' : 'after';
   if ('companyId' in b) set.company_id = companyIdOr(b.companyId);
+  if ('maxOrders' in b) {
+    const m = parseMax(b.maxOrders);
+    if (m.error) return res.status(400).json({ error: m.error });
+    set.max_orders = m.value;
+  }
   if ('sharedCost' in b) set.shared_cost = Math.max(0, Math.min(100000, toInt(b.sharedCost) || 0));
   if ('sharedLabel' in b) set.shared_label = clean(b.sharedLabel, 40);
   if ('payRemindHours' in b) set.pay_remind_hours = [0, 2, 4, 24, 48].includes(toInt(b.payRemindHours)) ? toInt(b.payRemindHours) : 0;
@@ -1256,7 +1326,7 @@ app.patch('/api/rounds/:slug', requireRound, (req, res) => {
   }
   const updated = getRoundById(r.id);
   if ('name' in b || 'sharedLabel' in b) tr.sync({ roundId: r.id });
-  if (r.is_open && !updated.is_open) { onClosed(updated).catch(() => {}); emit('round.closed', updated); }
+  if (r.is_open && !updated.is_open) { numberOrders(r.id); onClosed(getRoundById(r.id)).catch(() => {}); emit('round.closed', updated); }
   res.json({ ok: true, round: manageRound(updated) });
 });
 
@@ -1299,6 +1369,7 @@ app.patch('/api/rounds/:slug/orders/:nr/price', requireRound, (req, res) => {
 
 app.patch('/api/rounds/:slug/orders/:nr/restore', requireRound, (req, res) => {
   db.prepare('UPDATE orders SET cancelled_at = NULL WHERE round_id = ? AND nr = ?').run(req.round.id, toInt(req.params.nr));
+  numberIfClosed(req.round);
   res.json({ ok: true });
 });
 
@@ -1307,6 +1378,7 @@ app.patch('/api/rounds/:slug/orders/:nr/approve', requireRound, (req, res) => {
   const o = findOrder(req.round, req.params.nr);
   if (!o) return res.status(404).json({ error: 'Beställningen finns inte.' });
   if (!o.verified_at) markVerified(o);
+  numberIfClosed(req.round);
   res.json({ ok: true });
 });
 
@@ -1337,7 +1409,7 @@ function mailLayout(bodyHtml, lang = 'sv') {
 }
 
 const box = (inner) => `<div style="margin:14px 0;padding:10px 14px;border-left:3px solid #f53b57;background:#f7f8f9">${inner}</div>`;
-const orderBox = (o) => box(`<strong>#${o.nr}</strong> ${escHtml(orderTextFull(o))}`);
+const orderBox = (o) => box(`${o.num ? `<strong>#${o.num}</strong> ` : ''}${escHtml(orderTextFull(o))}`);
 const extraHtml = (extra) => (extra ? `<p style="margin:14px 0">${escHtml(extra).replace(/\n/g, '<br>')}</p>` : '');
 const link = (href, text) => `<a href="${escHtml(href)}" style="color:#f53b57;font-weight:700">${escHtml(text)}</a>`;
 const btn = (href, text, bg) => `<a href="${escHtml(href)}" style="display:inline-block;background:${bg};color:#fff;text-decoration:none;padding:11px 20px;border-radius:8px;font-weight:700;margin:0 8px 8px 0">${escHtml(text)}</a>`;
@@ -1377,7 +1449,7 @@ function groupLines(orders) {
   for (const o of orders) {
     const t = orderText(o);
     const g = groups.get(t) || { n: 0, t, nrs: [] };
-    g.n += 1; g.nrs.push('#' + o.nr);
+    g.n += 1; g.nrs.push(who(o));
     groups.set(t, g);
   }
   return [...groups.values()].sort((a, b) => a.t.localeCompare(b.t, 'sv')).map((g) => `${g.n}× ${g.t} (${g.nrs.join(', ')})`);
@@ -1418,7 +1490,7 @@ function reminderMail(order, round) {
   const text = [
     M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
     M(L, `Påminnelse: du har beställt mat från ${r.place_name} ${when}`, `Reminder: you have ordered food from ${r.place_name} ${when}`) + (r.food_eta ? ` (${M(L, 'ca', 'approx.')} ${r.food_eta}).` : '.'),
-    `#${o.nr} ${orderTextFull(o)}`, '',
+    `${tag(o)}${orderTextFull(o)}`, '',
     ...(r.confirm
       ? [M(L, `Bekräfta eller avboka här: ${answer}`, `Confirm or cancel here: ${answer}`),
         ...(r.close_at ? [M(L, `Svara senast ${dayTimeL(r.close_at, L)}.`, `Answer by ${dayTimeL(r.close_at, L)}.`)] : [])]
@@ -1449,7 +1521,7 @@ function verifyMail(order, round) {
   const info = M(L, 'Beställningen räknas först när du har bekräftat den.', "The order doesn't count until you have confirmed it.");
   const text = [
     M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
-    M(L, `Du har beställt mat från ${r.place_name}.`, `You have ordered food from ${r.place_name}.`), `#${o.nr} ${orderTextFull(o)}`, '',
+    M(L, `Du har beställt mat från ${r.place_name}.`, `You have ordered food from ${r.place_name}.`), `${tag(o)}${orderTextFull(o)}`, '',
     info, M(L, `Bekräfta eller avbryt här: ${page}`, `Confirm or cancel here: ${page}`),
     ...(r.close_at ? [M(L, `Svara senast ${dayTimeL(r.close_at, L)}.`, `Answer by ${dayTimeL(r.close_at, L)}.`)] : []),
     '', M(L, 'Har du inte beställt? Då kan du strunta i mejlet.', "Didn't order? Then just ignore this mail."), '', `/${r.creator_name}`
@@ -1462,7 +1534,7 @@ function verifyMail(order, round) {
     <div>${btn(page + '?a=ja', M(L, 'Bekräfta', 'Confirm'), '#05c46b')}${btn(page + '?a=nej', M(L, 'Avbryt', 'Cancel'), '#f53b57')}</div>
     <p style="margin:10px 0 0;color:#5b6570;font-size:13px">${M(L, 'Har du inte beställt? Då kan du strunta i mejlet.', "Didn't order? Then just ignore this mail.")}</p>
     <p style="margin:14px 0 0">/${escHtml(r.creator_name)}</p>`, L);
-  return { subject, text, html };
+  return { subject, text, html, priority: 'high' };
 }
 
 function foodMail(order, round, extraBoth) {
@@ -1473,7 +1545,7 @@ function foodMail(order, round, extraBoth) {
   const subject = `${M(L, 'Maten är här!', 'The food is here!')} – ${roundTitle(r)}`;
   const text = [
     M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
-    M(L, `Maten från ${r.place_name} har kommit.`, `The food from ${r.place_name} has arrived.`), `#${o.nr} ${orderTextFull(o)}`,
+    M(L, `Maten från ${r.place_name} har kommit.`, `The food from ${r.place_name} has arrived.`), `${tag(o)}${orderTextFull(o)}`,
     ...(extra ? ['', extra] : []), '', M(L, 'Smaklig måltid!', 'Enjoy your meal!')
   ].join('\n');
   const html = mailLayout(`
@@ -1482,7 +1554,7 @@ function foodMail(order, round, extraBoth) {
     ${orderBox(o)}
     ${extraHtml(extra)}
     <p style="margin:14px 0 0">${M(L, 'Smaklig måltid!', 'Enjoy your meal!')}</p>`, L);
-  return { subject, text, html };
+  return { subject, text, html, priority: 'high' };
 }
 
 async function payMail(order, round, extra, isReminder = false) {
@@ -1524,7 +1596,7 @@ async function payMail(order, round, extra, isReminder = false) {
     M(L, `Hej ${o.customer_name}!`, `Hi ${o.customer_name}!`), '',
     ...(isReminder ? [M(L, 'Påminnelse: vi har inte fått din betalning än.', "Reminder: we haven't received your payment yet."), ''] : []),
     M(L, `Att betala för maten från ${r.place_name}: ${sw.amount} kr`, `To pay for the food from ${r.place_name}: ${sw.amount} kr`),
-    `#${o.nr} ${orderTextFull(o)}`,
+    `${tag(o)}${orderTextFull(o)}`,
     ...parts.map(([a, b]) => `  ${a}: ${b}`),
     ...(changed ? [`(${changedTxt})`] : []),
     '', `${M(L, 'Swisha till', 'Swish to')}: ${r.swish_number}`, `${M(L, 'Meddelande', 'Message')}: ${sw.message}`, '',
@@ -1574,7 +1646,7 @@ async function sendBatch(orders, build, stampCol) {
     if (!o.email) { result.skipped += 1; continue; }
     try {
       const m = await build(o);
-      await sendMail({ to: o.email, subject: m.subject, text: m.text, html: m.html, attachments: m.attachments });
+      await sendMail({ to: o.email, subject: m.subject, text: m.text, html: m.html, attachments: m.attachments, priority: m.priority });
       db.prepare(`UPDATE orders SET ${stampCol} = ? WHERE id = ?`).run(new Date().toISOString(), o.id);
       result.sent += 1;
     } catch (e) {
@@ -1712,11 +1784,11 @@ const PEOPLE_EVENTS = ['food.arrived', 'round.closed'];
 function peopleOf(r, event, extra) {
   return ordersOf(r.id).map((o) => {
     const L = o.lang === 'en' ? 'en' : 'sv';
-    const mine = `#${o.nr} ${orderTextFull(o)}`;
+    const mine = `${tag(o)}${orderTextFull(o)}`;
     const message = event === 'food.arrived'
       ? `🍽️ ${M(L, `Maten från ${r.place_name} är här!`, `The food from ${r.place_name} is here!`)} ${M(L, 'Din beställning', 'Your order')}: ${mine}${extra && extra.extra ? `. ${extra.extra}` : ''}`
       : `🔒 ${M(L, `Beställningen till ${r.place_name} är stängd.`, `Ordering from ${r.place_name} is closed.`)} ${M(L, 'Du har beställt', 'You ordered')}: ${mine}`;
-    return { nr: o.nr, name: o.customer_name, email: o.email, order: orderTextFull(o), lang: L, message };
+    return { nr: o.num, name: o.customer_name, email: o.email, order: orderTextFull(o), lang: L, message };
   });
 }
 
@@ -1782,7 +1854,7 @@ function emit(event, r, extra) {
 // ---------- Site admin (ADMIN_PIN): places, menus, all rounds ----------
 // New or changed menu texts and place notes are translated after the save
 app.use('/api/admin', (req, res, next) => {
-  if (req.method !== 'GET' && /^\/(places|menu|options)(\/|$)/.test(req.path)) {
+  if (req.method !== 'GET' && /^\/(places|menu|options|sizes)(\/|$)/.test(req.path)) {
     res.on('finish', () => { if (res.statusCode < 300 && !req.body?.dryRun) tr.sync(); });
   }
   next();
@@ -1797,7 +1869,7 @@ app.get('/api/admin/translations', requireAdmin, (req, res) => {
 });
 app.put('/api/admin/translations', requireAdmin, (req, res) => {
   const { kind, field, lang } = req.body;
-  const w = tr.on && ['item', 'option', 'place'].includes(kind) && tr.wanted().find((x) => x.kind === kind && x.ref === toInt(req.body.ref) && x.field === field);
+  const w = tr.on && ['item', 'option', 'size', 'place'].includes(kind) && tr.wanted().find((x) => x.kind === kind && x.ref === toInt(req.body.ref) && x.field === field);
   if (!w) return res.status(404).json({ error: 'Finns inte.' });
   const value = clean(req.body.value, 300);
   if (!tr.correct(w, lang, value)) return res.status(404).json({ error: 'Finns inte.' });
@@ -1820,6 +1892,8 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
     companies: listCompanies(),
     places: db.prepare('SELECT id, name, location_id, phone, address, url, note FROM places ORDER BY name COLLATE NOCASE').all(),
     menuItems: db.prepare('SELECT id, place_id, name, price, category FROM menu_items ORDER BY name COLLATE NOCASE').all(),
+    sizes: db.prepare('SELECT id, place_id, name, price, is_default, applies_to FROM place_sizes ORDER BY id').all()
+      .map((s) => ({ ...s, applies_to: s.applies_to ? JSON.parse(s.applies_to) : null })),
     options: db.prepare('SELECT id, place_id, kind, name, price, applies_to FROM place_options ORDER BY kind, id').all()
       .map((o) => ({ ...o, applies_to: o.applies_to ? JSON.parse(o.applies_to) : null })),
     rounds: db.prepare(`${ROUND_SELECT} ORDER BY r.created_at DESC`).all().map(manageRound)
@@ -1950,11 +2024,12 @@ const SECTIONS = {
   main: /^(rätter|rätt|mat|meny|huvudrätter|dishes|food|mains?)$/i,
   drink: /^(dricka|drycker|dryck|drinks?|beverages?)$/i,
   addon: /^(tillval|extra|add-?ons?|extras)$/i,
-  removal: /^(bortval|utan|remove|removals|leave out)$/i
+  removal: /^(bortval|utan|remove|removals|leave out)$/i,
+  size: /^(storlek|storlekar|size|sizes)$/i
 };
 function parseMenu(text) {
   let section = 'main';
-  const out = { main: [], drink: [], addon: [], removal: [], skipped: [] };
+  const out = { main: [], drink: [], addon: [], removal: [], size: [], skipped: [] };
   for (const raw of String(text || '').split(/\r?\n/)) {
     let line = raw.trim();
     if (!line) continue;
@@ -1965,6 +2040,11 @@ function parseMenu(text) {
       if (hit) { section = hit[0]; continue; }
     }
     let kind = section;
+    let isDefault = false;
+    if (kind === 'size') {
+      if (/^\*/.test(line)) { isDefault = true; line = line.replace(/^\*\s*/, ''); }
+      line = line.replace(/\+\s*(\d)/, '$1');
+    }
     if (section === 'main' && /^\+/.test(line)) { kind = 'addon'; line = line.slice(1).trim(); }
     else if (section === 'main' && /^[-–]\s*\D/.test(line)) { kind = 'removal'; line = line.replace(/^[-–]\s*/, ''); }
     // last number (115 / 115 kr / 115:- / 115,00)
@@ -1974,7 +2054,7 @@ function parseMenu(text) {
     name = name.slice(0, 80);
     if (!name) { out.skipped.push(raw.trim()); continue; }
     if ((kind === 'main' || kind === 'drink') && price === null) { out.skipped.push(raw.trim()); continue; }
-    out[kind].push({ name, price: kind === 'removal' ? 0 : (price ?? 0) });
+    out[kind].push({ name, price: kind === 'removal' ? 0 : (price ?? 0), ...(kind === 'size' ? { isDefault } : {}) });
   }
   return out;
 }
@@ -1987,8 +2067,10 @@ app.post('/api/admin/places/:id/import', requireAdmin, (req, res) => {
     if (req.body.replace) {
       db.prepare('DELETE FROM menu_items WHERE place_id = ?').run(id);
       db.prepare('DELETE FROM place_options WHERE place_id = ?').run(id);
+      db.prepare('DELETE FROM place_sizes WHERE place_id = ?').run(id);
     }
     for (const k of ['main', 'drink']) for (const x of parsed[k]) db.prepare('INSERT INTO menu_items (place_id, name, price, category) VALUES (?, ?, ?, ?)').run(id, x.name, x.price, k);
+    for (const x of parsed.size) db.prepare('INSERT INTO place_sizes (place_id, name, price, is_default) VALUES (?, ?, ?, ?)').run(id, x.name, x.price, x.isDefault ? 1 : 0);
     for (const k of ['addon', 'removal']) for (const x of parsed[k]) db.prepare('INSERT INTO place_options (place_id, kind, name, price) VALUES (?, ?, ?, ?)').run(id, k, x.name, x.price);
   })();
   res.json({ ok: true, ...parsed });
@@ -2036,6 +2118,35 @@ app.patch('/api/admin/options/:id', requireAdmin, (req, res) => {
   const ids = Array.isArray(req.body.appliesTo) ? req.body.appliesTo.map(toInt)
     .filter((x) => db.prepare("SELECT 1 FROM menu_items WHERE id = ? AND place_id = ? AND category = 'main'").get(x, opt.place_id)) : [];
   db.prepare('UPDATE place_options SET applies_to = ? WHERE id = ?').run(ids.length ? JSON.stringify(ids) : null, id);
+  res.json({ ok: true });
+});
+
+// Sizes: one standard per set of dishes, price is a supplement to the dish price
+app.post('/api/admin/sizes', requireAdmin, (req, res) => {
+  const placeId = toInt(req.body.placeId);
+  const name = clean(req.body.name, 40);
+  const price = Math.max(0, toInt(req.body.price || 0) || 0);
+  if (!db.prepare('SELECT 1 FROM places WHERE id = ?').get(placeId) || !name) return res.status(400).json({ error: 'Ange namn.' });
+  const first = !db.prepare('SELECT 1 FROM place_sizes WHERE place_id = ?').get(placeId);
+  const info = db.prepare('INSERT INTO place_sizes (place_id, name, price, is_default) VALUES (?, ?, ?, ?)').run(placeId, name, price, first ? 1 : 0);
+  res.status(201).json({ id: Number(info.lastInsertRowid) });
+});
+app.patch('/api/admin/sizes/:id', requireAdmin, (req, res) => {
+  const id = toInt(req.params.id);
+  const s = db.prepare('SELECT * FROM place_sizes WHERE id = ?').get(id);
+  if (!s) return res.status(404).json({ error: 'Finns inte.' });
+  if (Array.isArray(req.body.appliesTo)) {
+    const ids = req.body.appliesTo.map(toInt).filter((x) => db.prepare("SELECT 1 FROM menu_items WHERE id = ? AND place_id = ? AND category = 'main'").get(x, s.place_id));
+    db.prepare('UPDATE place_sizes SET applies_to = ? WHERE id = ?').run(ids.length ? JSON.stringify(ids) : null, id);
+  }
+  if (req.body.isDefault) {
+    const same = db.prepare('SELECT id, applies_to FROM place_sizes WHERE place_id = ?').all(s.place_id).filter((x) => (x.applies_to || null) === (s.applies_to || null));
+    db.transaction(() => { for (const x of same) db.prepare('UPDATE place_sizes SET is_default = ? WHERE id = ?').run(x.id === id ? 1 : 0, x.id); })();
+  }
+  res.json({ ok: true });
+});
+app.delete('/api/admin/sizes/:id', requireAdmin, (req, res) => {
+  db.prepare('DELETE FROM place_sizes WHERE id = ?').run(toInt(req.params.id));
   res.json({ ok: true });
 });
 
@@ -2146,6 +2257,7 @@ function autoClose() {
   const due = db.prepare('SELECT id FROM rounds WHERE is_open = 1 AND close_at IS NOT NULL AND close_at <= ?').all(new Date().toISOString());
   for (const { id } of due) {
     db.prepare('UPDATE rounds SET is_open = 0 WHERE id = ?').run(id);
+    numberOrders(id);
     const r = getRoundById(id);
     console.log(`Runda ${r.slug} stängd automatiskt.`);
     emit('round.closed', r);

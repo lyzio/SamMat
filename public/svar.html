@@ -33,7 +33,7 @@
         <div class="info"><span>${esc(o.placeName)}</span><span>${L('För', 'For')} <strong>${esc(dayWord(o.eventDate))}</strong></span>
           ${o.foodEta ? `<span>${L('Mat ca', 'Food approx.')} <strong>${esc(o.foodEta)}</strong></span>` : ''}</div>
         <div class="box">
-          <div><strong>#${o.orderNumber}</strong> ${esc(o.orderText)}</div>
+          <div>${o.orderNumber ? `<strong>#${o.orderNumber}</strong> ` : ''}${esc(o.orderText)}</div>
           <div style="margin-top:8px">${esc(o.customerName)} · ${state}</div>
         </div>
         ${msg ? `<p style="margin-top:16px;font-size:1.05rem">${msg}</p>` : ''}

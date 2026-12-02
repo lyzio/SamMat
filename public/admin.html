@@ -165,6 +165,7 @@
 
     // ---------- Places & menus ----------
     let openOpt = null; // option whose "applies to" panel is open
+    let openSize = null;
     function renderPlaces() {
       if (selectedPlace === null || !data.places.some((p) => p.id === selectedPlace)) selectedPlace = data.places[0]?.id ?? null;
       const cur = data.places.find((p) => p.id === selectedPlace);
@@ -173,6 +174,7 @@
       const mains = items.filter((m) => m.category !== 'drink');
       const drinks = items.filter((m) => m.category === 'drink');
       const opts = data.options.filter((o) => o.place_id === selectedPlace);
+      const sizes = data.sizes.filter((z) => z.place_id === selectedPlace);
       const itemRow = (m) => `<tr><td>${esc(m.name)}</td><td class="r">${m.price} kr</td>
         <td class="r" style="white-space:nowrap"><button class="secondary small" data-edit-menu="${m.id}" title="${L('Ändra', 'Edit')}">✎</button>
         <button class="danger small" data-del-menu="${m.id}">✕</button></td></tr>`;
@@ -214,8 +216,8 @@
 
           <details style="margin-top:10px" id="pasteBox">
             <summary class="muted">${L('Klistra in en meny', 'Paste a menu')}</summary>
-            <p class="muted" style="font-size:.85rem;margin:8px 0">${L('En rad per sak, priset sist: <code>Vesuvio 115</code>. Rubriker byter avdelning: <code>[Rätter]</code> <code>[Dricka]</code> <code>[Tillval]</code> <code>[Bortval]</code>. Utan rubrik: <code>+Extra ost 15</code> = tillval, <code>-Utan lök</code> = bortval.',
-              'One line per item, price last: <code>Vesuvio 115</code>. Headings switch section: <code>[Dishes]</code> <code>[Drinks]</code> <code>[Add-ons]</code> <code>[Remove]</code>. Without a heading: <code>+Extra cheese 15</code> = add-on, <code>-No onion</code> = removal.')}</p>
+            <p class="muted" style="font-size:.85rem;margin:8px 0">${L('En rad per sak, priset sist: <code>Vesuvio 115</code>. Rubriker byter avdelning: <code>[Rätter]</code> <code>[Dricka]</code> <code>[Tillval]</code> <code>[Bortval]</code> <code>[Storlek]</code> (<code>*Normal</code> = standard, <code>Stor +20</code>). Utan rubrik: <code>+Extra ost 15</code> = tillval, <code>-Utan lök</code> = bortval.',
+              'One line per item, price last: <code>Vesuvio 115</code>. Headings switch section: <code>[Dishes]</code> <code>[Drinks]</code> <code>[Add-ons]</code> <code>[Remove]</code> <code>[Size]</code> (<code>*Regular</code> = standard, <code>Large +20</code>). Without a heading: <code>+Extra cheese 15</code> = add-on, <code>-No onion</code> = removal.')}</p>
             <textarea id="pasteText" rows="8" placeholder="Vesuvio 115&#10;Capricciosa 125&#10;+Extra ost 15&#10;-Utan lök&#10;[${L('Dricka', 'Drinks')}]&#10;Coca-Cola 25"></textarea>
             <label class="check"><input type="checkbox" id="pasteReplace" /><span>${L('Ersätt nuvarande meny för stället', "Replace the place's current menu")}</span></label>
             <div class="row" style="margin-top:10px"><button type="button" class="secondary" id="pastePreview" style="flex:0 0 auto">${L('Förhandsgranska', 'Preview')}</button>
@@ -247,6 +249,23 @@
                 <div style="max-width:90px;min-width:80px"><label for="oPrice">${L('Pris', 'Price')}</label><input id="oPrice" type="number" min="0" value="0" /></div>
                 <button type="submit">+</button>
               </form>
+              <h3 class="drink-head">${L('Storlekar', 'Sizes')}</h3>
+              <p class="muted" style="font-size:.82rem;margin:0 0 6px">${L('Priset är ett tillägg mot rättens pris. Standardstorleken står inte i orderlistan.', "The price is a supplement to the dish price. The standard size is not written in the order list.")}</p>
+              <form id="addSize" class="row">
+                <div><label for="zName">${L('Namn', 'Name')}</label><input id="zName" type="text" required maxlength="40" placeholder="${L('Normal / Stor', 'Regular / Large')}" /></div>
+                <div style="max-width:90px;min-width:80px"><label for="zPrice">${L('Tillägg', 'Supplement')}</label><input id="zPrice" type="number" min="0" value="0" /></div>
+                <button type="submit">+</button>
+              </form>
+              <table><tbody>
+                ${sizes.map((z) => `<tr><td>${esc(z.name)}${z.is_default ? ` <span class="st yes">${L('standard', 'standard')}</span>` : ''}</td><td class="r">${z.price ? '+' + z.price + ' kr' : '0 kr'}</td>
+                  <td>${z.is_default ? '' : `<button class="secondary small" data-size-def="${z.id}">${L('Gör till standard', 'Make standard')}</button>`}</td>
+                  <td><button class="secondary small" data-size-applies="${z.id}">${applies(z)} ▾</button></td>
+                  <td class="r"><button class="danger small" data-del-size="${z.id}">✕</button></td></tr>
+                  ${openSize === z.id ? `<tr><td colspan="5"><div class="applies-box">
+                    <div class="muted" style="font-size:.85rem;margin-bottom:6px">${L(`"${esc(z.name)}" gäller (ingen ikryssad = alla rätter):`, `"${esc(z.name)}" applies to (none ticked = all dishes):`)}</div>
+                    ${mains.map((m) => `<label class="check" style="margin:2px 12px 2px 0;display:inline-flex"><input type="checkbox" class="ap" value="${m.id}" ${(z.applies_to || []).includes(m.id) ? 'checked' : ''} /><span>${esc(m.name)}</span></label>`).join('')}
+                    <div style="margin-top:8px"><button type="button" class="small" data-size-save="${z.id}">${L('Spara', 'Save')}</button></div></div></td></tr>` : ''}`).join('') || `<tr><td class="muted">${L('Inga storlekar – alla rätter har en storlek.', 'No sizes – every dish has one size.')}</td></tr>`}
+              </tbody></table>
               <table><tbody>
                 ${opts.map((o) => `<tr><td>${o.kind === 'addon' ? L('Tillval', 'Add-on') : L('Bortval', 'Removal')}</td><td>${esc(o.name)}</td>
                   <td class="r">${o.kind === 'addon' ? (o.price ? '+' + o.price + ' kr' : '0 kr') : ''}</td>
@@ -269,7 +288,7 @@
         await reload();
       });
       if (!cur) return;
-      $('editPlace').onchange = () => { selectedPlace = Number($('editPlace').value); openOpt = null; renderPlaces(); };
+      $('editPlace').onchange = () => { selectedPlace = Number($('editPlace').value); openOpt = null; openSize = null; renderPlaces(); };
       if ($('placeLoc')) $('placeLoc').onchange = act(async () => {
         await api(`/api/admin/places/${selectedPlace}`, 'PATCH', { locationId: $('placeLoc').value ? Number($('placeLoc').value) : null });
         await reload();
@@ -296,15 +315,15 @@
       $('pastePreview').onclick = act(async () => {
         const r = await api(`/api/admin/places/${selectedPlace}/import`, 'POST', { ...pasteBody(), dryRun: true });
         const list = (k, title) => r[k].length ? `<div><strong>${title} (${r[k].length})</strong>: ${r[k].map((x) => esc(x.name) + (k === 'removal' ? '' : ` ${x.price} kr`)).join(', ')}</div>` : '';
-        $('pasteOut').innerHTML = `<div class="editbox">${list('main', L('Rätter', 'Dishes'))}${list('drink', L('Dricka', 'Drinks'))}${list('addon', L('Tillval', 'Add-ons'))}${list('removal', L('Bortval', 'Removals'))}
+        $('pasteOut').innerHTML = `<div class="editbox">${list('main', L('Rätter', 'Dishes'))}${list('drink', L('Dricka', 'Drinks'))}${list('addon', L('Tillval', 'Add-ons'))}${list('size', L('Storlekar', 'Sizes'))}${list('removal', L('Bortval', 'Removals'))}
           ${r.skipped.length ? `<div class="muted">${L('Hoppas över (inget pris)', 'Skipped (no price)')}: ${r.skipped.map(esc).join(' · ')}</div>` : ''}
           ${$('pasteReplace').checked ? `<div style="color:var(--coral);margin-top:6px">${L('Den nuvarande menyn tas bort.', 'The current menu will be removed.')}</div>` : ''}</div>`;
-        $('pasteImport').disabled = !(r.main.length + r.drink.length + r.addon.length + r.removal.length);
+        $('pasteImport').disabled = !(r.main.length + r.drink.length + r.addon.length + r.removal.length + r.size.length);
       });
       $('pasteImport').onclick = act(async () => {
         const r = await api(`/api/admin/places/${selectedPlace}/import`, 'POST', pasteBody());
-        alert(L(`Importerat: ${r.main.length} rätter, ${r.drink.length} dricka, ${r.addon.length} tillval, ${r.removal.length} bortval.`,
-          `Imported: ${r.main.length} dishes, ${r.drink.length} drinks, ${r.addon.length} add-ons, ${r.removal.length} removals.`));
+        alert(L(`Importerat: ${r.main.length} rätter, ${r.drink.length} dricka, ${r.addon.length} tillval, ${r.size.length} storlekar, ${r.removal.length} bortval.`,
+          `Imported: ${r.main.length} dishes, ${r.drink.length} drinks, ${r.addon.length} add-ons, ${r.size.length} sizes, ${r.removal.length} removals.`));
         await reload();
       });
       $('addMenu').onsubmit = act(async (e) => {
@@ -314,6 +333,12 @@
         await reload();
         $('mCat').value = cat;
         $('mName').focus();
+      });
+      $('addSize').onsubmit = act(async (e) => {
+        e.preventDefault();
+        await api('/api/admin/sizes', 'POST', { placeId: selectedPlace, name: $('zName').value, price: Number($('zPrice').value || 0) });
+        await reload();
+        $('zName').focus();
       });
       $('addOpt').onsubmit = act(async (e) => {
         e.preventDefault();
@@ -484,6 +509,18 @@
         await api(`/api/admin/options/${t.dataset.appliesSave}`, 'PATCH', { appliesTo: ids });
         openOpt = null;
         await reload();
+      } else if (t.dataset.sizeDef) {
+        await api(`/api/admin/sizes/${t.dataset.sizeDef}`, 'PATCH', { isDefault: true }); await reload();
+      } else if (t.dataset.sizeApplies) {
+        openSize = openSize === Number(t.dataset.sizeApplies) ? null : Number(t.dataset.sizeApplies);
+        renderPlaces();
+      } else if (t.dataset.sizeSave) {
+        const ids = [...t.closest('.applies-box').querySelectorAll('.ap:checked')].map((c) => Number(c.value));
+        await api(`/api/admin/sizes/${t.dataset.sizeSave}`, 'PATCH', { appliesTo: ids });
+        openSize = null;
+        await reload();
+      } else if (t.dataset.delSize) {
+        await api(`/api/admin/sizes/${t.dataset.delSize}`, 'DELETE'); await reload();
       } else if (t.dataset.delOpt) {
         await api(`/api/admin/options/${t.dataset.delOpt}`, 'DELETE'); await reload();
       }

@@ -115,6 +115,15 @@
         }
         return;
       }
+      if (round.full && !editToken && mode !== 'form') {
+        if (mode !== 'full') {
+          mode = 'full';
+          appEl.innerHTML = `<h1>${esc(round.title)}</h1>${infoHtml(round)}
+            <p style="margin-top:16px">${L(`Rundan är <strong>full</strong> – max ${round.maxOrders} beställningar.`, `The round is <strong>full</strong> – at most ${round.maxOrders} orders.`)}</p>
+            <p class="muted">${L(`Kontakta ${esc(round.creatorName)} om du vill vara med.`, `Contact ${esc(round.creatorName)} if you want to join.`)}</p>${mineHtml()}`;
+        }
+        return;
+      }
       if (mode !== 'form') { mode = 'form'; await renderForm(); }
       else document.getElementById('info').outerHTML = infoHtml(round);
     }
@@ -124,13 +133,15 @@
 
     function optionsFor(itemId) {
       const fits = (o) => !o.appliesTo || (itemId && o.appliesTo.includes(itemId));
-      return { addons: round.addons.filter(fits), removals: round.removals.filter(fits) };
+      return { addons: round.addons.filter(fits), removals: round.removals.filter(fits), sizes: (round.sizes || []).filter(fits) };
     }
 
     function total() {
       const itemId = Number(document.getElementById('menu').value);
       const item = round.menu.find((m) => m.id === itemId);
       let sum = item ? item.price : 0;
+      const sz = document.querySelector('input[name="size"]:checked');
+      if (sz) { const s = (round.sizes || []).find((x) => x.id === Number(sz.value)); if (s) sum += s.price; }
       document.querySelectorAll('input[name="addon"]:checked').forEach((cb) => {
         const a = round.addons.find((x) => x.id === Number(cb.value));
         if (a) sum += a.price;
@@ -140,9 +151,12 @@
     }
 
     // Add-ons/removals depend on the chosen dish; keep what's still valid
-    function renderOptions(keep) {
+    function renderOptions(keep, sizeKeep) {
       const itemId = Number(document.getElementById('menu').value) || null;
-      const { addons, removals } = optionsFor(itemId);
+      const { addons, removals, sizes } = optionsFor(itemId);
+      const curSize = document.querySelector('input[name="size"]:checked');
+      const wantSize = sizeKeep ?? (curSize ? Number(curSize.value) : null);
+      const chosen = sizes.find((s) => s.id === wantSize) || sizes.find((s) => s.isDefault) || sizes[0];
       const checked = new Set(keep || [...document.querySelectorAll('input[name="addon"]:checked, input[name="removal"]:checked')].map((c) => Number(c.value)));
       const row = (o, name, showPrice) => `
         <label class="opt-row">
@@ -150,6 +164,9 @@
           ${showPrice ? `<span class="price">${o.price > 0 ? '+' + o.price + ' kr' : '0 kr'}</span>` : ''}
         </label>`;
       document.getElementById('opts').innerHTML = `
+        ${sizes.length ? `<label>${L('Storlek', 'Size')}</label><div class="opt-list">${sizes.map((s) => `
+          <label class="opt-row"><span><input type="radio" name="size" value="${s.id}" ${chosen && chosen.id === s.id ? 'checked' : ''} /> ${esc(s.name)}</span>
+          <span class="price">${s.price > 0 ? '+' + s.price + ' kr' : ''}</span></label>`).join('')}</div>` : ''}
         ${addons.length ? `<label>${L('Tillval', 'Add-ons')}</label><div class="opt-list">${addons.map((o) => row(o, 'addon', true)).join('')}</div>` : ''}
         <label>${L('Bortval', 'Leave out')}</label>
         ${removals.length ? `<div class="opt-list">${removals.map((o) => row(o, 'removal', false)).join('')}</div>` : ''}`;
@@ -183,7 +200,7 @@
     function applySelection(sel) {
       if (!sel) return;
       document.getElementById('menu').value = String(sel.menuItemId || '');
-      renderOptions([...(sel.addonIds || []), ...(sel.removalIds || [])]);
+      renderOptions([...(sel.addonIds || []), ...(sel.removalIds || [])], sel.sizeId || null);
       document.getElementById('customRemoval').value = sel.customRemoval ?? sel.custom ?? '';
       drinkQty.clear();
       for (const e of sel.extras || []) drinkQty.set(e.id, e.qty);
@@ -200,7 +217,7 @@
       }
       const ed = editing;
       appEl.innerHTML = `
-        <h1>${ed ? `${L('Ändra beställning', 'Change order')} #${ed.nr}` : esc(round.title)}</h1>
+        <h1>${ed ? `${L('Ändra beställning', 'Change order')}${ed.nr ? ' #' + ed.nr : ''}` : esc(round.title)}</h1>
         ${infoHtml(round)}
         ${ed ? `<p class="muted">${ed.cancelled ? L('Den här beställningen är <strong>avbokad</strong>. Spara för att boka den igen.', 'This order is <strong>cancelled</strong>. Save to book it again.')
               : L('Ändra och spara, eller avboka.', 'Change and save, or cancel.')}${round.closeAt ? ` ${L('Går att ändra till', 'Can be changed until')} ${esc(whenShort(round.closeAt))}.` : ''}</p>`
@@ -359,12 +376,12 @@
 
       const cancelBtn = document.getElementById('cancelOrder');
       if (cancelBtn) cancelBtn.onclick = act(async () => {
-        if (!confirm(L(`Avboka beställning #${ed.nr}?`, `Cancel order #${ed.nr}?`))) return;
+        if (!confirm(L('Avboka beställningen?', 'Cancel the order?'))) return;
         editing = await api(`/api/order/${encodeURIComponent(editToken)}/cancel`, 'POST', {});
         myOrders.remove(slug, editToken);
         mode = 'done';
         appEl.innerHTML = `<h1>${L('Avbokad', 'Cancelled')}</h1>
-          <p>${L(`Beställning #${editing.nr} är avbokad.`, `Order #${editing.nr} is cancelled.`)}</p>
+          <p>${L('Beställningen är avbokad.', 'The order is cancelled.')}</p>
           <p class="muted">${L('Ångrat dig? Öppna samma länk igen och spara så länge beställningen är öppen.', 'Changed your mind? Open the same link again and save while ordering is open.')}</p>
           <a class="cta" href="/r/${slug}">${L('Till beställningssidan', 'To the order page')}</a>`;
         load();
@@ -384,6 +401,7 @@
           customerName: document.getElementById('name').value.trim(),
           email: document.getElementById('email').value.trim(),
           menuItemId: Number(document.getElementById('menu').value),
+          sizeId: Number((document.querySelector('input[name="size"]:checked') || {}).value) || null,
           addonIds: [...document.querySelectorAll('input[name="addon"]:checked')].map((x) => Number(x.value)),
           removalIds: [...document.querySelectorAll('input[name="removal"]:checked')].map((x) => Number(x.value)),
           customRemoval: document.getElementById('customRemoval').value.trim(),
@@ -452,7 +470,7 @@
       mode = 'done';
       appEl.innerHTML = `
         <h1>${L('Kolla din mejl', 'Check your e-mail')} ✉️</h1>
-        <p class="muted">${L('Tack', 'Thanks')}, <strong>${esc(o.customerName)}</strong>! ${L('Ditt nummer', 'Your number')}: <strong>#${o.nr}</strong></p>
+        <p class="muted">${L('Tack', 'Thanks')}, <strong>${esc(o.customerName)}</strong>! ${L('Du får ditt ordernummer när beställningen har stängts.', 'You get your order number when ordering closes.')}</p>
         <div class="box"><div>${esc(o.text)}</div><div class="amount">${L('ca', 'approx.')} ${o.totalPrice} kr</div></div>
         ${o.verifySent ? '' : `<div class="error">${L('Mejlet gick inte att skicka. Prova "Skicka igen" om en minut.', 'The mail could not be sent. Try "Send again" in a minute.')}</div>`}
         ${verifyBoxHtml(o.email)}
@@ -468,7 +486,7 @@
       mode = 'done';
       appEl.innerHTML = `
         <h1>${L('Beställning mottagen', 'Order received')} ✓</h1>
-        <p class="muted">${L('Tack', 'Thanks')}, <strong>${esc(o.customerName)}</strong>! ${L('Ditt nummer', 'Your number')}: <strong>#${o.nr}</strong></p>
+        <p class="muted">${L('Tack', 'Thanks')}, <strong>${esc(o.customerName)}</strong>! ${L('Du får ditt ordernummer när beställningen har stängts.', 'You get your order number when ordering closes.')}</p>
         <div class="box">
           <div>${esc(o.text)}</div>
           <div class="amount">${L('ca', 'approx.')} ${o.totalPrice} kr</div>
@@ -488,7 +506,7 @@
       mode = 'done';
       appEl.innerHTML = `
         <h1>${L('Ändringen är sparad', 'Changes saved')} ✓</h1>
-        <div class="box"><div><strong>#${o.nr}</strong> ${esc(o.text)}</div><div class="amount">${L('ca', 'approx.')} ${o.totalPrice} kr</div></div>
+        <div class="box"><div>${o.nr ? `<strong>#${o.nr}</strong> ` : ''}${esc(o.text)}</div><div class="amount">${L('ca', 'approx.')} ${o.totalPrice} kr</div></div>
         ${!o.verified && !o.cancelled ? verifyBoxHtml(o.email) : ''}
         ${editBoxHtml(editToken, o.closeAt)}
         <button class="secondary full" id="again">${L('Till beställningssidan', 'To the order page')}</button>
@@ -507,7 +525,7 @@
         <h1>${L('Beställning mottagen', 'Order received')} ✓</h1>
         <p class="muted">${L('Tack', 'Thanks')}, <strong>${esc(o.customerName)}</strong>! ${L('Swisha nu', 'Pay with Swish now')}:</p>
         <div class="box">
-          <div><strong>#${o.nr}</strong> ${esc(o.text)}</div>
+          <div>${o.nr ? `<strong>#${o.nr}</strong> ` : ''}${esc(o.text)}</div>
           <div class="amount">${o.totalPrice} kr</div>
           ${p ? `<div class="muted" style="margin-top:4px">${L('Till', 'To')}: ${esc(p.swishNumber)} · ${L('Meddelande', 'Message')}: ”${esc(p.swishMessage)}”</div>` : ''}
         </div>

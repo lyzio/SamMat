@@ -29,7 +29,7 @@
         : o.cancelled ? yes : o.verified ? no : (wanted === 'nej' ? no + yes : yes + no);
       el.innerHTML = `<h1>${head}</h1>
         <p class="muted">${esc(o.customerName)} · ${esc(o.title)} · ${esc(o.placeName)}</p>
-        <div class="box"><strong>#${o.orderNumber}</strong> ${esc(o.orderText)}</div>
+        <div class="box">${o.orderNumber ? `<strong>#${o.orderNumber}</strong> ` : ''}${esc(o.orderText)}</div>
         ${o.payLink ? `<a class="cta" href="${esc(o.payLink)}">${L('Betala med Swish', 'Pay with Swish')}</a>` : ''}
         ${buttons}
         <p style="margin-top:14px">${o.canChange ? `<a href="${esc(o.editLink)}">${L('Ändra beställningen', 'Change your order')}</a> · ` : ''}<a href="${esc(o.roundLink)}">${L('Till beställningssidan', 'To the order page')}</a></p>`;

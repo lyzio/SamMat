@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.14.0 – 2026-12-02
+- Order numbers are given when ordering closes, not before. While the round is open there is no number; at close the live orders are numbered from #1, sorted by dish, size, add-ons, removals and name, so identical orders end up next to each other. On reopen the numbers already given stay and new orders get the next free ones; an order approved or restored after close also gets the next free number. Organiser routes use an internal reference, so nothing breaks.
+- Optional maximum number of orders per round (set when creating or in the round settings). Counts every order that is not cancelled, enforced by the server. A full round shows a "full" message instead of the form.
+- Size as its own category: sizes per place (and per dish), one standard, price is a supplement to the dish price. Only non-standard sizes are written in order lists and mails. Paste menu: `[Storlek]` / `[Size]` section, `*Normal` marks the standard size, `Stor +20` is a supplement. Sizes are translated like other menu texts and remembered in "same as last time".
+- High-priority headers (X-Priority / Importance) on "Maten är här" and the confirmation mail. Note: headers help only a little with spam filters; the real fix is SPF/DKIM/DMARC for the sending domain.
+
 ## 2.13.0 – 2026-11-30
 - Optional translation (sv <-> en) of menu texts, place notes, round names, shared-cost labels and the organiser's extra line in mails. Off by default; set `TRANSLATE_PROVIDER` (`libretranslate` or `deepl`), `TRANSLATE_URL` and `TRANSLATE_KEY`. Texts are translated once when saved. Pages and mails use the viewer's language, with a small "auto-translated" note on pages. The admin and the organiser can correct translations, and "Translate all now" fills in existing menus. Names, e-mails and what orderers type are never sent; the restaurant's order list shows the original.
 

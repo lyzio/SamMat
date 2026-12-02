@@ -35,14 +35,16 @@
     const amount = (o) => (o.final_price ?? o.total_price);
     const active = () => data.orders.filter((o) => !o.cancelled_at && o.verified_at);
     const unconfirmed = () => data.orders.filter((o) => !o.cancelled_at && !o.verified_at);
-    const orderText = (o) => [o.item_name, o.addons_text, o.removals_text].filter(Boolean).join(' - ');
-    const orderLine = (o) => `#${o.order_number} (${o.customer_name}) ${orderText(o)}`;
+    const orderText = (o) => [o.item_name, o.size_text, o.addons_text, o.removals_text].filter(Boolean).join(' - ');
+    const NR = (o) => (o.order_number ? `#${o.order_number} ` : '');
+    const who = (o) => (o.order_number ? '#' + o.order_number : o.customer_name);
+    const orderLine = (o) => `${NR(o)}(${o.customer_name}) ${orderText(o)}`;
     const groupLines = (orders) => {
       const g = new Map();
       for (const o of orders) {
         const t = orderText(o);
         const x = g.get(t) || { n: 0, t, nrs: [] };
-        x.n += 1; x.nrs.push('#' + o.order_number);
+        x.n += 1; x.nrs.push(who(o));
         g.set(t, x);
       }
       return [...g.values()].sort((a, b) => a.t.localeCompare(b.t, 'sv')).map((x) => `${x.n}× ${x.t} (${x.nrs.join(', ')})`);
@@ -52,7 +54,7 @@
       const m = new Map();
       for (const o of orders) for (const x of o.extras || []) {
         const g = m.get(x.name) || { n: 0, who: [] };
-        g.n += x.qty; g.who.push(`#${o.order_number}${x.qty > 1 ? '×' + x.qty : ''}`);
+        g.n += x.qty; g.who.push(`${who(o)}${x.qty > 1 ? '×' + x.qty : ''}`);
         m.set(x.name, g);
       }
       return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], 'sv')).map(([name, g]) => `${g.n}× ${name} (${g.who.join(', ')})`);
@@ -124,6 +126,7 @@
             <span>${L('För', 'For')} <strong>${esc(dayWord(r.eventDate))}</strong></span>
             ${r.isOpen && r.closeAt ? `<span>${L('Stänger', 'Closes')} <strong>${esc(whenShort(r.closeAt))}</strong> (${until(r.closeAt)})</span>` : ''}
             ${r.foodEta ? `<span>${L('Mat ca', 'Food approx.')} <strong>${esc(r.foodEta)}</strong></span>` : ''}
+            ${r.maxOrders ? `<span>${L('Max', 'Max')} <strong>${r.maxOrders}</strong> ${L('beställningar', 'orders')}</span>` : ''}
           </div>
           ${placeInfo(r.place)}
           ${r.reminderAt || r.reminderSentAt ? `<div class="info">
@@ -179,33 +182,33 @@
         o.pay_mail_at ? `💸 ${t(o.pay_mail_at)}` : '', o.pay_remind_at ? `⏰ ${t(o.pay_remind_at)}` : ''].filter(Boolean).join('<br>');
       const paidCell = (o) => {
         const part = o.paid > 0 && !o.isPaid;
-        return `<input type="checkbox" data-paid="${o.order_number}" ${o.isPaid ? 'checked' : ''} />
+        return `<input type="checkbox" data-paid="${o.ref}" ${o.isPaid ? 'checked' : ''} />
           ${part ? `<div class="st wait" title="${L('Betalt', 'Paid')} ${o.paid} kr">${L('kvar', 'left')} ${o.outstanding} kr</div>` : ''}`;
       };
       const row = (o) => o.cancelled_at ? `
         <tr class="cancelled">
-          <td class="nr">#${o.order_number}</td>
+          <td class="nr">${o.order_number ? '#' + o.order_number : ''}</td>
           <td>${esc(o.customer_name)}<div class="muted" style="font-size:.8rem">${esc(o.email)}</div></td>
           <td>${esc(o.item_name)}</td>
           <td class="r muted">${o.total_price} kr</td>
           <td></td>${showShare ? '<td></td>' : ''}<td></td><td></td>
           ${showStatus ? `<td>${status(o)}</td>` : ''}
-          <td class="r"><button class="secondary small" data-restore="${o.order_number}" title="${L('Ångra avbokning', 'Undo cancellation')}">↺</button></td>
-          <td class="r"><button class="danger small" data-del="${o.order_number}">✕</button></td>
+          <td class="r"><button class="secondary small" data-restore="${o.ref}" title="${L('Ångra avbokning', 'Undo cancellation')}">↺</button></td>
+          <td class="r"><button class="danger small" data-del="${o.ref}">✕</button></td>
         </tr>` : `
         <tr class="${o.isPaid ? 'paid' : ''}">
-          <td class="nr">#${o.order_number}</td>
+          <td class="nr">${o.order_number ? '#' + o.order_number : ''}</td>
           <td>${esc(o.customer_name)}<div class="muted" style="font-size:.8rem">${esc(o.email)}</div></td>
           <td>${esc(o.item_name)}${o.extras_text ? `<div class="muted" style="font-size:.8rem">+ ${esc(o.extras_text)}</div>` : ''}${o.updated_at ? `<div class="muted" style="font-size:.75rem">✎ ${L('ändrad', 'changed')} ${hm(o.updated_at)}</div>` : ''}</td>
           <td class="r muted">${o.total_price} kr</td>
           <td class="r"><input type="number" min="0" class="price-in ${o.final_price != null && o.final_price !== o.total_price ? 'changed' : ''}"
-               data-price="${o.order_number}" value="${o.final_price ?? ''}" placeholder="${o.total_price}" /></td>
+               data-price="${o.ref}" value="${o.final_price ?? ''}" placeholder="${o.total_price}" /></td>
           ${showShare ? `<td class="r muted">+${o.share} kr</td>` : ''}
           <td class="r"><strong>${o.owed} kr</strong></td>
           <td class="center">${paidCell(o)}</td>
           ${showStatus ? `<td>${status(o)}</td>` : ''}
           <td class="muted" style="font-size:.8rem;white-space:nowrap">${mailed(o)}</td>
-          <td class="r"><button class="danger small" data-del="${o.order_number}">✕</button></td>
+          <td class="r"><button class="danger small" data-del="${o.ref}">✕</button></td>
         </tr>`;
 
       const waiting = unconfirmed();
@@ -214,9 +217,9 @@
           <h2>${L('Obekräftade', 'Unconfirmed')} (${waiting.length})</h2>
           <p class="muted" style="margin-top:0">${L('Har inte bekräftats via mejlet. De syns inte på beställningssidan och är inte med i orderlistan. Godkänn eller ta bort.', 'Not confirmed from the e-mail. They are not shown on the order page and are not in the order list. Approve or remove.')}</p>
           ${waiting.map((o) => `<div class="row" style="align-items:center;margin-top:8px">
-            <div style="flex:1;min-width:200px"><strong>#${o.order_number}</strong> ${esc(o.customer_name)} – ${esc(orderText(o))}${o.extras_text ? ` + ${esc(o.extras_text)}` : ''}<div class="muted" style="font-size:.8rem">${esc(o.email)}</div></div>
-            <button class="small go" data-approve="${o.order_number}" style="flex:0 0 auto">${L('Godkänn', 'Approve')}</button>
-            <button class="danger small" data-del="${o.order_number}" style="flex:0 0 auto">${L('Ta bort', 'Remove')}</button></div>`).join('')}
+            <div style="flex:1;min-width:200px">${o.order_number ? `<strong>#${o.order_number}</strong> ` : ''}${esc(o.customer_name)} – ${esc(orderText(o))}${o.extras_text ? ` + ${esc(o.extras_text)}` : ''}<div class="muted" style="font-size:.8rem">${esc(o.email)}</div></div>
+            <button class="small go" data-approve="${o.ref}" style="flex:0 0 auto">${L('Godkänn', 'Approve')}</button>
+            <button class="danger small" data-del="${o.ref}" style="flex:0 0 auto">${L('Ta bort', 'Remove')}</button></div>`).join('')}
         </div>` : '';
 
       box.innerHTML = `${waitingHtml}
@@ -361,6 +364,8 @@
               ${COMPANIES.length ? `<label for="sComp">${L('För företag', 'For company')}</label>
               <select id="sComp"><option value="">${L('Alla i huset', 'Everyone in the building')}</option>
                 ${COMPANIES.map((c) => `<option value="${c.id}" ${c.id === r.companyId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
+              <label for="sMax">${L('Max antal beställningar (tomt = ingen gräns)', 'Maximum number of orders (empty = no limit)')}</label>
+              <input id="sMax" type="number" min="1" max="500" value="${r.maxOrders || ''}" />
               <label for="sPay">${L('Betalning', 'Payment')}</label>
               <select id="sPay">
                 <option value="after" ${r.payMode === 'after' ? 'selected' : ''}>${L('Efter maten – betalningsmejl', 'After the food – payment mail')}</option>
@@ -389,6 +394,7 @@
           swishNumber: $('sSwish').value.trim(),
           eventDate: $('sDate').value,
           payMode: $('sPay').value,
+          maxOrders: $('sMax').value ? Number($('sMax').value) : null,
           ...($('sComp') ? { companyId: $('sComp').value ? Number($('sComp').value) : null } : {}),
           ...($('sPayRemind') ? { payRemindHours: Number($('sPayRemind').value) } : {}),
           closeAt: $('sClose').value ? new Date($('sClose').value).toISOString() : null,
@@ -455,9 +461,9 @@
         return;
       }
       if (t.dataset.del) {
-        const o = data.orders.find((x) => x.order_number === Number(t.dataset.del));
-        if (!confirm(L(`Ta bort #${o.order_number} ${o.customer_name}? Numret återanvänds inte.`, `Delete #${o.order_number} ${o.customer_name}? The number is not reused.`))) return;
-        await api(`${base}/orders/${o.order_number}`, 'DELETE');
+        const o = data.orders.find((x) => x.ref === Number(t.dataset.del));
+        if (!confirm(L(`Ta bort ${NR(o)}${o.customer_name}?`, `Delete ${NR(o)}${o.customer_name}?`))) return;
+        await api(`${base}/orders/${o.ref}`, 'DELETE');
         return refresh();
       }
       if (t.dataset.mail) return sendMail(t.dataset.mail, t);

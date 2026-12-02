@@ -14,6 +14,8 @@ Folk beställer själva utan konto, du får en färdig orderlista till restauran
 - **Polaroid**: lägg till en bild på din lapp, uppladdad eller som länk. Lappen blir en polaroid med gammal filmkänsla, och den följer med i betalningsmejlet som ett minne, i vykortsformat (hagaki, 100 × 148 mm, 300 dpi) så att den går att skriva ut. Länkade bilder (JPG, GIF eller PNG) hämtas en gång och sparas som uppladdade. Den som inte valde någon bild får en post-it i mejlet i stället.
 - **Dricka med antal**: dryck läggs till med +/−. På orderlistan samlas den längst ner, eftersom alla hämtar sin dryck själva.
 - **Tillval per rätt**: tillval och bortval kan begränsas till vissa rätter.
+- **Storlekar**: en egen kategori per ställe/rätt, en standard och resten som tillägg på priset. Bara icke-standard skrivs i listorna.
+- **Ordernummer vid stängning**: numren delas ut när beställningen stängs, sorterade så att lika beställningar hamnar intill varandra. Valfritt maxantal beställningar per runda.
 - **Ändra eller avboka själv**: efter beställningen visas en länk som fungerar tills beställningen stänger. Webbläsaren kommer ihåg den.
 - **Orderlista utan priser** att läsa upp, kopiera eller skriva ut, t.ex. `#1 (Anna) Vesuvio - Bearnaisesås - Utan lök`, plus en sammanställning per rätt.
 - **Stopptid och datum**: rundan kan stänga av sig själv och mejla orderlistan till den som startade den. Den kan också bokas upp till 60 dagar i förväg.

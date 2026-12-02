@@ -148,6 +148,8 @@
             <div><label for="shCost">${L('Belopp kr', 'Amount kr')}</label><input id="shCost" type="number" min="0" placeholder="0" /></div>
           </div>
           <p class="muted" style="margin:4px 0 0;font-size:.82rem">${L('Delas lika på alla som beställer. Kan ändras senare.', 'Split equally between everyone who orders. Can be changed later.')}</p>
+          <label for="maxOrders">${L('Max antal beställningar', 'Maximum number of orders')} ${optional}</label>
+          <input id="maxOrders" type="number" min="1" max="500" placeholder="${L('Ingen gräns', 'No limit')}" />
           ${mailConfigured ? `<label for="payRemind">${L('Påminn de som inte betalat', "Remind those who haven't paid")}</label>
           <select id="payRemind">
             ${opt(0, 'Nej', 'No')}${opt(2, '2 timmar efter betalningsmejlet', '2 hours after the payment mail')}${opt(4, '4 timmar efter', '4 hours after')}
@@ -243,6 +245,7 @@
           companyId: $('comp') && $('comp').value ? Number($('comp').value) : null,
           sharedLabel: $('shLabel').value.trim(),
           sharedCost: Number($('shCost').value || 0),
+          maxOrders: $('maxOrders').value ? Number($('maxOrders').value) : null,
           payRemindHours: $('payRemind') ? Number($('payRemind').value) : 0,
           closeAt: closeIso(),
           foodEta: $('eta').value,
