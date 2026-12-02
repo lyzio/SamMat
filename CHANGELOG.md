@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.17.1 – 2026-12-02
+- "No fee" on a round now means only that the organiser does not forward the notification fees to the site owner (the fee box and the fee mail are hidden). People still pay the notification price as usual. Before, the mark wrongly made notifications free for people.
+- `/admin`: when you press "Add" under Webhooks, the new row is scrolled into view and focused.
+
 ## 2.17.0 – 2026-12-02
 - New notification channel type **Web notification** (admin sets name, hint, price, active; no address needed). People who choose it must first save SamMat to their phone as an app; the form shows an info text, a link to the new guide `/guide/app` (Swedish/English, iPhone and Android) and a button to turn notifications on.
 - The mail always goes out; the web notification is an extra. If the phone address is dead (404/410) or refused, the fee is removed and the mail is still sent.

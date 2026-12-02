@@ -293,7 +293,7 @@ function normNumber(v) {
 }
 const channelsFor = (r) => getChannels().filter((c) => c.active).map((c) => ({
   id: c.id, name: c.name, nameEn: c.nameEn || '', hint: c.hint || '', hintEn: c.hintEn || '',
-  price: r.free_notify ? 0 : c.price, needsNumber: needsNumber(c), push: c.type === 'webpush'
+  price: c.price, needsNumber: needsNumber(c), push: c.type === 'webpush'
 }));
 // The orderer's choice from the request. { channel: null } = mail. Price is locked when the choice is made.
 // A browser push subscription from the client, checked and cut down to what we need; null if it is not acceptable
@@ -332,7 +332,6 @@ function sharesFor(roundId) {
   const r = db.prepare('SELECT shared_cost, free_notify FROM rounds WHERE id = ?').get(roundId);
   const active = db.prepare(`SELECT id FROM orders WHERE round_id = ? AND ${LIVE} ORDER BY nr`).all(roundId);
   const m = new Map();
-  m.freeNotify = Boolean(r && r.free_notify); // read by money(): no notification fee in a free round
   const cost = r ? r.shared_cost : 0;
   if (!cost || !active.length) return m;
   const base = Math.floor(cost / active.length);
@@ -346,7 +345,7 @@ function money(o, shares) {
   const out = o.cancelled_at || !o.verified_at; // cancelled or not yet confirmed: nothing to pay
   const share = out ? 0 : (shares.get(o.id) || 0);
   // Notification fee: its own line; none in a free round, and none if the sending failed (the person got a mail instead)
-  const fee = out || shares.freeNotify || o.notify_failed_at || !o.notify_channel ? 0 : (o.notify_price || 0);
+  const fee = out || o.notify_failed_at || !o.notify_channel ? 0 : (o.notify_price || 0);
   const owed = out ? 0 : food + share + fee;
   const paid = o.paid_amount || 0;
   return { food, share, fee, owed, paid, outstanding: Math.max(0, owed - paid), isPaid: owed > 0 && paid >= owed };

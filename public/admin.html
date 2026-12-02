@@ -152,7 +152,7 @@
           <td><code>${esc(r.pin)}</code></td>
           <td style="font-size:.85rem">${esc(dayWord(r.eventDate))}<div class="muted" style="font-size:.75rem">${L('skapad', 'created')} ${new Date(r.createdAt).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })}</div></td>
           <td class="r" style="white-space:nowrap">
-            <label class="check" style="display:inline-flex;margin:0 8px 0 0;min-width:0;font-size:.8rem" title="${L('Ingen aviseringsavgift läggs på i den här rundan, så arrangören har inget att föra vidare till admin.', 'No notification fee is added in this round, so the organiser has nothing to forward to the admin.')}"><input type="checkbox" data-free="${r.id}" ${r.freeNotify ? 'checked' : ''} /><span>${L('Utan avgift', 'No fee')}</span></label>
+            <label class="check" style="display:inline-flex;margin:0 8px 0 0;min-width:0;font-size:.8rem" title="${L('Personerna betalar aviseringsavgiften som vanligt, men arrangören ska inte föra den vidare till admin (avgiftsrutan och avgiftsmejlet döljs).', 'People pay the notification fee as usual, but the organiser does not forward it to the admin (the fee box and fee mail are hidden).')}"><input type="checkbox" data-free="${r.id}" ${r.freeNotify ? 'checked' : ''} /><span>${L('Utan avgift', 'No fee')}</span></label>
             <a href="/r/${esc(r.slug)}/admin" class="muted" style="margin-right:8px">${L('Hantera', 'Manage')}</a>
             <button class="danger small" data-end-round="${r.id}" data-title="${esc(r.title)}" data-count="${r.orderCount}">${L('Avsluta', 'End')}</button></td>
         </tr>`).join('');
@@ -412,7 +412,7 @@
       }));
       // Show/hide the "people" option when the format changes
       document.querySelectorAll('.h-format').forEach((s) => { s.onchange = () => { hooks.hooks = collect(); renderHooks(); }; });
-      document.getElementById('hookAdd').onclick = () => { hooks.hooks = [...collect(), { url: '', format: 'teams', lang: LANG, events: hooks.events }]; renderHooks(); };
+      document.getElementById('hookAdd').onclick = () => { hooks.hooks = [...collect(), { url: '', format: 'teams', lang: LANG, events: hooks.events }]; renderHooks(); const us = document.querySelectorAll('.h-url'); const last = us[us.length - 1]; if (last) { last.scrollIntoView({ block: 'center', behavior: 'smooth' }); last.focus(); } };
       document.getElementById('hookSave').onclick = act(async () => {
         const r = await api('/api/admin/webhooks', 'PUT', { hooks: collect().filter((h) => h.url) });
         hooks.hooks = r.hooks; renderHooks(); alert(L('Sparat.', 'Saved.'));
@@ -477,7 +477,7 @@
           <div class="row" style="margin-top:10px;align-items:flex-end">
             <div style="max-width:260px"><label for="feeSwish">${L('Ditt Swish-nummer för avgifterna', 'Your Swish number for the fees')}</label><input id="feeSwish" type="tel" value="${esc(data.feeSwish || '')}" placeholder="123 456 78 90" /></div>
             <button type="button" class="secondary" id="feeSave">${L('Spara nummer', 'Save number')}</button></div>
-          <p class="muted" style="font-size:.82rem;margin:4px 0 0">${L('Arrangören swishar summan av avgifterna hit (QR visas på arrangörens sida). Rundor markerade "Utan avgift" lägger inte på någon avgift.', 'The organiser swishes the sum of the fees here (a QR is shown on the organiser\'s page). Rounds marked "No fee" add no fee.')}</p>
+          <p class="muted" style="font-size:.82rem;margin:4px 0 0">${L('Arrangören swishar summan av avgifterna hit (QR visas på arrangörens sida). Rundor markerade "Utan avgift" visar ingen avgiftsruta för arrangören.', 'The organiser swishes the sum of the fees here (a QR is shown on the organiser\'s page). Rounds marked "No fee" show the organiser no fee box.')}</p>
           <div class="row" style="margin-top:10px"><button type="button" class="secondary" id="chanAdd" ${chans.channels.length >= chans.max ? 'disabled' : ''}>+ ${L('Lägg till', 'Add')}</button>
             <button type="button" id="chanSave">${L('Spara', 'Save')}</button></div>
         </div>`;
