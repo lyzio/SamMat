@@ -273,9 +273,11 @@ const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;
 // ---------- Notification channels (v2.15.0) ----------
 // Admin-defined channels sent through an Apprise API. Mail is always there, free, and the default (it is not in this list).
 const MAX_CHANNELS = 5;
-const getChannels = () => { try { return JSON.parse(getSetting('channels', '[]')); } catch { return []; } };
+// Types (2.15.1): apprise (as in 2.15.0, the default for older channels), signal (direct to signal-cli-rest-api), ntfy, json
+const CHANNEL_TYPES = ['signal', 'ntfy', 'json', 'apprise'];
+const getChannels = () => { try { return JSON.parse(getSetting('channels', '[]')).map((c) => ({ ...c, type: CHANNEL_TYPES.includes(c.type) ? c.type : 'apprise' })); } catch { return []; } };
 const channelById = (id) => getChannels().find((c) => c.id === id);
-const needsNumber = (c) => String(c.target || '').includes('{number}');
+const needsNumber = (c) => ['apprise', 'signal'].includes(c.type) && String(c.target || '').includes('{number}');
 // "070-123 45 67" -> "+46701234567"; "0046…" -> "+46…"; returns null if not plausible
 function normNumber(v) {
   let s = String(v ?? '').replace(/[\s\-().]/g, '');
@@ -1712,10 +1714,25 @@ const sendingRounds = new Set();
 async function sendViaChannel(c, o, r, extra) {
   const L = o.lang === 'en' ? 'en' : 'sv';
   const body = `🍽️ ${M(L, `Maten från ${r.place_name} är här!`, `The food from ${r.place_name} is here!`)} ${M(L, 'Din beställning', 'Your order')}: ${tag(o)}${orderTextFull(o)}${extra ? `. ${extra}` : ''}`;
-  const payload = { title: `SamMat – ${roundTitle(r)}`, body, type: 'info', format: 'text' };
+  const title = `SamMat – ${roundTitle(r)}`;
   const target = String(c.target || '').replace('{number}', o.notify_number || '');
-  if (target) payload.urls = target;
-  const { u, headers } = hookTarget(c.address);
+  let { u, headers } = hookTarget(c.address); let payload;
+  if (c.type === 'signal') {
+    // signal-cli-rest-api: POST /v2/send { message, number (sender), recipients: [number or group.<id>] }
+    if (!/\/v2\/send\/?$/.test(u.pathname)) u = new URL(`${u.origin}${u.pathname.replace(/\/+$/, '')}/v2/send`);
+    payload = { message: body, number: c.sender, recipients: [target] };
+  } else if (c.type === 'ntfy') {
+    const parts = u.pathname.split('/').filter(Boolean);
+    const topic = parts.pop();
+    if (!topic) throw new Error('ntfy: adressen måste sluta med ämnet');
+    payload = { topic, title, message: body, click: `${PUBLIC_URL}/r/${r.slug}`, tags: ['fork_and_knife'] };
+    u = new URL(`${u.origin}/${parts.join('/')}`);
+  } else if (c.type === 'json') {
+    payload = { event: 'food.arrived', text: body, order: { name: o.customer_name, number: o.num || null, text: orderTextFull(o), lang: L }, round: { slug: r.slug, title: roundTitle(r), place: r.place_name }, link: `${PUBLIC_URL}/r/${r.slug}` };
+  } else { // apprise
+    payload = { title, body, type: 'info', format: 'text' };
+    if (target) payload.urls = target;
+  }
   const res = await fetch(u, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
@@ -2281,18 +2298,26 @@ app.put('/api/admin/channels', requireAdmin, (req, res) => {
   let next = Math.max(0, ...old.map((c) => c.id)) + 1;
   const out = [];
   for (const c of list) {
-    const name = clean(c.name, 40), address = clean(c.address, 1000), target = clean(c.target, 1000);
+    const type = CHANNEL_TYPES.includes(c.type) ? c.type : 'apprise';
+    const name = clean(c.name, 40), address = clean(c.address, 1000), sender = clean(c.sender, 20);
+    const target = ['apprise', 'signal'].includes(type) ? clean(c.target, 1000) : '';
     if (!name) return res.status(400).json({ error: 'Ange ett namn på aviseringssättet.' });
     if (!/^https?:\/\/\S+$/.test(address)) return res.status(400).json({ error: `Ogiltig Apprise-adress (måste börja med http:// eller https://): ${address.slice(0, 50)}` });
+    if (type === 'signal') {
+      if (!/^\+?\d{6,15}$/.test(sender.replace(/[\s-]/g, ''))) return res.status(400).json({ error: `Ange avsändarnumret för Signal (t.ex. +46701234567): ${name}` });
+      if (!target) return res.status(400).json({ error: `Ange mottagare för Signal (ett nummer, group.… eller {number}): ${name}` });
+    }
+    if (type === 'ntfy' && !new URL(address).pathname.split('/').filter(Boolean).length) return res.status(400).json({ error: `ntfy-adressen måste sluta med ämnet, t.ex. https://ntfy.sh/lunch: ${name}` });
     const price = Math.max(0, Math.min(100, toInt(c.price) || 0));
     const id = old.some((x) => x.id === toInt(c.id)) ? toInt(c.id) : next++;
-    out.push({ id, name, nameEn: clean(c.nameEn, 40), hint: clean(c.hint, 160), hintEn: clean(c.hintEn, 160), address, target, price, active: c.active !== false });
+    out.push({ id, type, sender: type === 'signal' ? sender.replace(/[\s-]/g, '') : '', name, nameEn: clean(c.nameEn, 40), hint: clean(c.hint, 160), hintEn: clean(c.hintEn, 160), address, target, price, active: c.active !== false });
   }
   setSetting('channels', JSON.stringify(out));
   res.json({ ok: true, channels: out });
 });
 app.post('/api/admin/channels/test', requireAdmin, async (req, res) => {
-  const c = { address: clean(req.body.address, 1000), target: clean(req.body.target, 1000) };
+  const type = CHANNEL_TYPES.includes(req.body.type) ? req.body.type : 'apprise';
+  const c = { type, address: clean(req.body.address, 1000), target: ['apprise', 'signal'].includes(type) ? clean(req.body.target, 1000) : '', sender: clean(req.body.sender, 20).replace(/[\s-]/g, '') };
   if (!/^https?:\/\/\S+$/.test(c.address)) return res.status(400).json({ error: 'Ogiltig adress.' });
   let number = '';
   if (needsNumber(c)) { number = normNumber(req.body.number); if (!number) return res.status(400).json({ error: 'Ange ett giltigt testnummer.' }); }

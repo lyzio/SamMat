@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.15.1 – 2026-12-02
+- A type per notification channel: **Signal (direct)** to a `bbernhard/signal-cli-rest-api` container (`POST /v2/send`; sender number, and a fixed recipient, a `group.<id>` or `{number}`), **ntfy** (direct), **JSON webhook** (direct) or **Apprise** (as before). Channels saved by 2.15.0 become Apprise automatically.
+- Phone-number channels (`{number}`) are possible for Signal and Apprise. The admin page shows only the fields each type needs. The Test button works for every type.
+- Everything else as in 2.15.0: price, free rounds, fallback to mail with the fee removed.
+
 ## 2.15.0 – 2026-12-02
 - Notification channels with a price: "The food is here" can reach a person through a channel they choose. Channels are set up by the admin (max 5; name sv/en, hint sv/en, Apprise address, target, price per notification, active) and sent through Apprise, so Signal group, Signal to a number, SMS and anything else Apprise supports are just more channels. Mail is always there, free and the default.
 - The target is either fixed (e.g. a group, nothing to fill in) or a template with `{number}` (the person gives a phone number; checked and normalised, 070… becomes +46…).

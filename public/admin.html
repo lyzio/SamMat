@@ -432,6 +432,14 @@
 
     // ---------- Notification channels (Apprise) ----------
     let chans = null;
+    const CH_TYPES = {
+      signal: { name: 'Signal (direkt)', addrSv: 'Signal-API:ts adress', addrEn: 'Signal API address', addrEx: 'http://signal-api:8080', target: true,
+        tgtSv: 'Mottagare: ett nummer, en grupp (group.…) eller {number} (personen anger sitt nummer)', tgtEn: 'Recipient: a number, a group (group.…) or {number} (the person gives their number)', tgtEx: 'group.ZmVZZ0Fz… eller {number}' },
+      ntfy: { name: 'ntfy', addrSv: 'Adress till ämnet', addrEn: 'Topic address', addrEx: 'https://ntfy.sh/lunch', target: false },
+      json: { name: 'JSON-webhook', addrSv: 'Webhook-adress', addrEn: 'Webhook address', addrEx: 'https://…', target: false },
+      apprise: { name: 'Apprise', addrSv: 'Apprise-adress', addrEn: 'Apprise address', addrEx: 'http://apprise:8000/notify', target: true,
+        tgtSv: 'Mål som Apprise-adress (tomt = adressen räcker; {number} = personen anger nummer)', tgtEn: 'Target as an Apprise URL (empty = address is enough; {number} = the person gives a number)', tgtEx: 'sms://…/{number}' }
+    };
     async function renderChannels() {
       if (!chans) chans = await api('/api/admin/channels');
       const rows = chans.channels.map((c, i) => `
@@ -442,9 +450,12 @@
             <div style="max-width:120px;min-width:90px"><label>${L('Pris/avisering, kr', 'Price per notice, kr')}</label><input type="number" min="0" max="100" class="c-price" value="${c.price || 0}" /></div>
           </div>
           <div class="row" style="margin-top:6px">
-            <div style="flex:2"><label>${L('Apprise-adress', 'Apprise address')}</label><input type="text" class="c-address" value="${esc(c.address)}" placeholder="http://apprise:8000/notify" /></div>
-            <div style="flex:2"><label>${L('Mål (tomt = adressen räcker; {number} = personen anger nummer)', 'Target (empty = address is enough; {number} = the person gives a number)')}</label><input type="text" class="c-target" value="${esc(c.target || '')}" placeholder="signal://signal-api:8080/+46700000000/{number}" /></div>
+            <div style="max-width:200px"><label>${L('Typ', 'Type')}</label><select class="c-type">
+              ${Object.keys(CH_TYPES).map((t) => `<option value="${t}" ${(c.type || 'apprise') === t ? 'selected' : ''}>${CH_TYPES[t].name}</option>`).join('')}</select></div>
+            <div style="flex:2"><label>${L(CH_TYPES[c.type || 'apprise'].addrSv, CH_TYPES[c.type || 'apprise'].addrEn)}</label><input type="text" class="c-address" value="${esc(c.address)}" placeholder="${CH_TYPES[c.type || 'apprise'].addrEx}" /></div>
           </div>
+          ${(c.type || 'apprise') === 'signal' ? `<div class="row" style="margin-top:6px"><div><label>${L('Avsändarnummer (registrerat i Signal)', 'Sender number (registered in Signal)')}</label><input type="text" class="c-sender" value="${esc(c.sender || '')}" placeholder="+46701234567" /></div></div>` : ''}
+          ${CH_TYPES[c.type || 'apprise'].target ? `<div class="row" style="margin-top:6px"><div><label>${L(CH_TYPES[c.type || 'apprise'].tgtSv, CH_TYPES[c.type || 'apprise'].tgtEn)}</label><input type="text" class="c-target" value="${esc(c.target || '')}" placeholder="${CH_TYPES[c.type || 'apprise'].tgtEx}" /></div></div>` : ''}
           <div class="row" style="margin-top:6px">
             <div><label>${L('Hjälptext (sv)', 'Hint (sv)')}</label><input type="text" class="c-hint" maxlength="160" value="${esc(c.hint || '')}" placeholder="Du måste vara med i gruppen." /></div>
             <div><label>${L('Hjälptext (en)', 'Hint (en)')}</label><input type="text" class="c-hintEn" maxlength="160" value="${esc(c.hintEn || '')}" placeholder="You must be in the group." /></div>
@@ -458,17 +469,19 @@
       document.getElementById('channels').innerHTML = `
         <div class="card">
           <h2>${L('Aviseringssätt', 'Notification channels')}</h2>
-          <p class="muted" style="font-size:.85rem">${L('Mejl finns alltid och är gratis. Här lägger du till fler sätt att få "Maten är här" (högst', 'Mail is always there and free. Add more ways to get "Food is here" (at most')} ${chans.max}). ${L('Skickas via Apprise. Avgiften läggs på personens belopp. Telefonnummer sparas bara på beställningen och raderas med den.', 'Sent through Apprise. The fee is added to the person\'s amount. Phone numbers are stored only on the order and deleted with it.')}</p>
+          <p class="muted" style="font-size:.85rem">${L('Mejl finns alltid och är gratis. Här lägger du till fler sätt att få "Maten är här" (högst', 'Mail is always there and free. Add more ways to get "Food is here" (at most')} ${chans.max}). ${L('Typen styr hur det skickas: direkt till Signal, ntfy eller en webhook, eller via Apprise (t.ex. för SMS). Avgiften läggs på personens belopp. Telefonnummer sparas bara på beställningen och raderas med den.', 'The type decides how it is sent: straight to Signal, ntfy or a webhook, or through Apprise (e.g. for SMS). The fee is added to the person\'s amount. Phone numbers are stored only on the order and deleted with it.')}</p>
           ${rows || `<p class="muted">${L('Inga aviseringssätt – alla får mejl.', 'No channels – everyone gets mail.')}</p>`}
           <div class="row" style="margin-top:10px"><button type="button" class="secondary" id="chanAdd" ${chans.channels.length >= chans.max ? 'disabled' : ''}>+ ${L('Lägg till', 'Add')}</button>
             <button type="button" id="chanSave">${L('Spara', 'Save')}</button></div>
         </div>`;
       const collect = () => [...document.querySelectorAll('#channels .hook')].map((d) => ({
-        id: Number(d.dataset.id) || undefined, name: d.querySelector('.c-name').value, nameEn: d.querySelector('.c-nameEn').value,
-        price: Number(d.querySelector('.c-price').value || 0), address: d.querySelector('.c-address').value.trim(), target: d.querySelector('.c-target').value.trim(),
+        id: Number(d.dataset.id) || undefined, type: d.querySelector('.c-type').value, sender: d.querySelector('.c-sender') ? d.querySelector('.c-sender').value.trim() : '',
+        name: d.querySelector('.c-name').value, nameEn: d.querySelector('.c-nameEn').value,
+        price: Number(d.querySelector('.c-price').value || 0), address: d.querySelector('.c-address').value.trim(), target: d.querySelector('.c-target') ? d.querySelector('.c-target').value.trim() : '',
         hint: d.querySelector('.c-hint').value, hintEn: d.querySelector('.c-hintEn').value, active: d.querySelector('.c-active').checked
       }));
-      document.getElementById('chanAdd').onclick = () => { chans.channels = [...collect(), { name: '', address: '', target: '', price: 0, active: true }]; renderChannels(); };
+      document.getElementById('chanAdd').onclick = () => { chans.channels = [...collect(), { type: 'signal', name: '', address: '', target: '', price: 0, active: true }]; renderChannels(); };
+      document.querySelectorAll('.c-type').forEach((s) => { s.onchange = () => { chans.channels = collect(); renderChannels(); }; });
       document.getElementById('chanSave').onclick = act(async () => {
         const r = await api('/api/admin/channels', 'PUT', { channels: collect() });
         chans.channels = r.channels; renderChannels(); alert(L('Sparat.', 'Saved.'));
@@ -478,8 +491,8 @@
         b.onclick = act(async () => {
           const c = collect()[Number(b.dataset.chanTest)];
           let number = '';
-          if (c.target.includes('{number}')) { number = prompt(L('Testnummer att skicka till?', 'Test number to send to?')); if (number === null) return; }
-          await api('/api/admin/channels/test', 'POST', { address: c.address, target: c.target, number });
+          if (c.type !== 'ntfy' && c.type !== 'json' && c.target.includes('{number}')) { number = prompt(L('Testnummer att skicka till?', 'Test number to send to?')); if (number === null) return; }
+          await api('/api/admin/channels/test', 'POST', { type: c.type, sender: c.sender, address: c.address, target: c.target, number });
           alert(L('Testmeddelande skickat.', 'Test message sent.'));
         });
       });
