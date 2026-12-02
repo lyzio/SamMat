@@ -235,3 +235,30 @@ const myOrders = {
   add(slug, o) { this.save(slug, [...this.list(slug).filter((x) => x.token !== o.token), o]); },
   remove(slug, token) { this.save(slug, this.list(slug).filter((x) => x.token !== token)); }
 };
+
+// ---------- Notification choice (v2.15.0): "how do you want to know when the food is here?" ----------
+// notifyHtml: radios for mail (free, default) + the admin's channels; a number field for channels that need one.
+function notifyHtml(channels, choice) {
+  if (!channels || !channels.length) return '';
+  const cur = (choice && choice.channelId) || '';
+  const nm = (c) => L(c.name, c.nameEn || c.name);
+  const row = (value, label, price, hint, number) => `<label class="opt-row" style="flex-wrap:wrap">
+      <span><input type="radio" name="notify" value="${value}" ${String(cur) === String(value) ? 'checked' : ''} /> ${esc(label)}</span>
+      <span class="price">${price}</span>
+      ${hint ? `<span class="muted" style="flex-basis:100%;font-size:.82rem;margin-left:24px">${esc(hint)}</span>` : ''}
+      ${number ? `<input type="tel" class="notify-number" data-for="${value}" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="${L('Telefonnummer', 'Phone number')}"
+        value="${String(cur) === String(value) ? esc(choice.number || '') : ''}" style="flex-basis:100%;margin:6px 0 0 24px;max-width:240px" />` : ''}
+    </label>`;
+  return `<div class="notify-box"><label>${L('Hur vill du få veta när maten är här?', 'How do you want to know when the food is here?')}</label>
+    <div class="opt-list">
+      ${row('', L('Mejl', 'E-mail'), L('gratis', 'free'), '', false)}
+      ${channels.map((c) => row(c.id, nm(c), c.price > 0 ? `${c.price} kr` : L('gratis', 'free'), L(c.hint, c.hintEn || c.hint), c.needsNumber)).join('')}
+    </div>
+    ${choice && choice.failed ? `<p class="muted" style="font-size:.82rem">${L('Förra försöket gick inte att skicka – du fick mejl i stället.', 'The last attempt could not be sent – you got an e-mail instead.')}</p>` : ''}</div>`;
+}
+function notifyRead(root = document) {
+  const r = root.querySelector('input[name="notify"]:checked');
+  const id = r && r.value ? Number(r.value) : null;
+  const num = id ? root.querySelector(`.notify-number[data-for="${id}"]`) : null;
+  return { notifyChannel: id, notifyNumber: num ? num.value.trim() : '' };
+}

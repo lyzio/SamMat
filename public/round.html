@@ -147,7 +147,9 @@
         if (a) sum += a.price;
       });
       for (const [id, q] of drinkQty) { const d = round.drinks.find((x) => x.id === id); if (d) sum += d.price * q; }
-      document.getElementById('total').textContent = `${sum} kr`;
+      const nc = document.querySelector('input[name="notify"]:checked');
+      const fee = nc && nc.value ? ((round.channels || []).find((x) => x.id === Number(nc.value)) || { price: 0 }).price : 0;
+      document.getElementById('total').textContent = `${sum + fee} kr${fee ? ' ' + L(`(inkl. avisering ${fee} kr)`, `(incl. notification ${fee} kr)`) : ''}`;
     }
 
     // Add-ons/removals depend on the chosen dish; keep what's still valid
@@ -245,6 +247,7 @@
           <input id="customRemoval" type="text" maxlength="120" placeholder="${L('Valfri bortval eller allergier', 'Other changes or allergies')}" style="margin-top:8px" />
 
           <div id="drinks"></div>
+          <div id="notifyBox">${notifyHtml(round.channels, editing ? editing.notify : null)}</div>
 
           ${INFO.photos ? `<label>${L('Bild på lappen', 'Photo on your note')} <span class="muted">(${L('valfritt – blir en polaroid', 'optional – becomes a polaroid')})</span></label>
           <div class="photo-pick">
@@ -406,7 +409,8 @@
           removalIds: [...document.querySelectorAll('input[name="removal"]:checked')].map((x) => Number(x.value)),
           customRemoval: document.getElementById('customRemoval').value.trim(),
           extras: [...drinkQty].map(([id, qty]) => ({ id, qty })),
-          remember: document.getElementById('remember').checked
+          remember: document.getElementById('remember').checked,
+          ...notifyRead(document.getElementById('notifyBox'))
         };
         try {
           store.set('sammat_name', body.customerName);

@@ -183,6 +183,7 @@
       const paidCell = (o) => {
         const part = o.paid > 0 && !o.isPaid;
         return `<input type="checkbox" data-paid="${o.ref}" ${o.isPaid ? 'checked' : ''} />
+          ${o.fee ? `<div class="muted" style="font-size:.75rem" title="${L('Aviseringsavgift', 'Notification fee')}">+${o.fee} kr ${L('avisering', 'notice')}</div>` : ''}
           ${part ? `<div class="st wait" title="${L('Betalt', 'Paid')} ${o.paid} kr">${L('kvar', 'left')} ${o.outstanding} kr</div>` : ''}`;
       };
       const row = (o) => o.cancelled_at ? `

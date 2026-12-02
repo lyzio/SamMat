@@ -41,8 +41,8 @@
         return;
       }
       document.getElementById('logout').hidden = false;
-      el.innerHTML = '<div id="rounds"></div><div id="places"></div><div id="translations"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="mailtest"></div>';
-      renderRounds(); renderPlaces(); renderTranslations(); renderLocations(); renderCompanies(); renderMailTest(); renderHooks();
+      el.innerHTML = '<div id="rounds"></div><div id="places"></div><div id="translations"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="channels"></div><div id="mailtest"></div>';
+      renderRounds(); renderPlaces(); renderTranslations(); renderLocations(); renderCompanies(); renderMailTest(); renderHooks(); renderChannels();
       timer = setInterval(async () => {
         try { data = await api('/api/admin/overview'); renderRounds(); } catch { /* ignore */ }
       }, 15000);
@@ -151,6 +151,7 @@
           <td><code>${esc(r.pin)}</code></td>
           <td style="font-size:.85rem">${esc(dayWord(r.eventDate))}<div class="muted" style="font-size:.75rem">${L('skapad', 'created')} ${new Date(r.createdAt).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })}</div></td>
           <td class="r" style="white-space:nowrap">
+            <label class="check" style="display:inline-flex;margin:0 8px 0 0;min-width:0;font-size:.8rem" title="${L('Ingen aviseringsavgift i den här rundan', 'No notification fee in this round')}"><input type="checkbox" data-free="${r.id}" ${r.freeNotify ? 'checked' : ''} /><span>${L('Gratis', 'Free')}</span></label>
             <a href="/r/${esc(r.slug)}/admin" class="muted" style="margin-right:8px">${L('Hantera', 'Manage')}</a>
             <button class="danger small" data-end-round="${r.id}" data-title="${esc(r.title)}" data-count="${r.orderCount}">${L('Avsluta', 'End')}</button></td>
         </tr>`).join('');
@@ -429,6 +430,61 @@
       });
     }
 
+    // ---------- Notification channels (Apprise) ----------
+    let chans = null;
+    async function renderChannels() {
+      if (!chans) chans = await api('/api/admin/channels');
+      const rows = chans.channels.map((c, i) => `
+        <div class="hook" data-i="${i}" data-id="${c.id || ''}">
+          <div class="row">
+            <div><label>${L('Namn (sv)', 'Name (sv)')}</label><input type="text" class="c-name" maxlength="40" value="${esc(c.name)}" placeholder="Signalgrupp" /></div>
+            <div><label>${L('Namn (en)', 'Name (en)')}</label><input type="text" class="c-nameEn" maxlength="40" value="${esc(c.nameEn || '')}" placeholder="Signal group" /></div>
+            <div style="max-width:120px;min-width:90px"><label>${L('Pris/avisering, kr', 'Price per notice, kr')}</label><input type="number" min="0" max="100" class="c-price" value="${c.price || 0}" /></div>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <div style="flex:2"><label>${L('Apprise-adress', 'Apprise address')}</label><input type="text" class="c-address" value="${esc(c.address)}" placeholder="http://apprise:8000/notify" /></div>
+            <div style="flex:2"><label>${L('Mål (tomt = adressen räcker; {number} = personen anger nummer)', 'Target (empty = address is enough; {number} = the person gives a number)')}</label><input type="text" class="c-target" value="${esc(c.target || '')}" placeholder="signal://signal-api:8080/+46700000000/{number}" /></div>
+          </div>
+          <div class="row" style="margin-top:6px">
+            <div><label>${L('Hjälptext (sv)', 'Hint (sv)')}</label><input type="text" class="c-hint" maxlength="160" value="${esc(c.hint || '')}" placeholder="Du måste vara med i gruppen." /></div>
+            <div><label>${L('Hjälptext (en)', 'Hint (en)')}</label><input type="text" class="c-hintEn" maxlength="160" value="${esc(c.hintEn || '')}" placeholder="You must be in the group." /></div>
+          </div>
+          <div class="row" style="margin-top:6px;align-items:center">
+            <label class="check" style="margin:0;flex:0 0 auto;min-width:0"><input type="checkbox" class="c-active" ${c.active !== false ? 'checked' : ''} /><span>${L('Aktiv', 'Active')}</span></label>
+            <button type="button" class="secondary small" data-chan-test="${i}">${L('Testa', 'Test')}</button>
+            <button type="button" class="danger small" data-chan-del="${i}">✕</button>
+          </div>
+        </div>`).join('');
+      document.getElementById('channels').innerHTML = `
+        <div class="card">
+          <h2>${L('Aviseringssätt', 'Notification channels')}</h2>
+          <p class="muted" style="font-size:.85rem">${L('Mejl finns alltid och är gratis. Här lägger du till fler sätt att få "Maten är här" (högst', 'Mail is always there and free. Add more ways to get "Food is here" (at most')} ${chans.max}). ${L('Skickas via Apprise. Avgiften läggs på personens belopp. Telefonnummer sparas bara på beställningen och raderas med den.', 'Sent through Apprise. The fee is added to the person\'s amount. Phone numbers are stored only on the order and deleted with it.')}</p>
+          ${rows || `<p class="muted">${L('Inga aviseringssätt – alla får mejl.', 'No channels – everyone gets mail.')}</p>`}
+          <div class="row" style="margin-top:10px"><button type="button" class="secondary" id="chanAdd" ${chans.channels.length >= chans.max ? 'disabled' : ''}>+ ${L('Lägg till', 'Add')}</button>
+            <button type="button" id="chanSave">${L('Spara', 'Save')}</button></div>
+        </div>`;
+      const collect = () => [...document.querySelectorAll('#channels .hook')].map((d) => ({
+        id: Number(d.dataset.id) || undefined, name: d.querySelector('.c-name').value, nameEn: d.querySelector('.c-nameEn').value,
+        price: Number(d.querySelector('.c-price').value || 0), address: d.querySelector('.c-address').value.trim(), target: d.querySelector('.c-target').value.trim(),
+        hint: d.querySelector('.c-hint').value, hintEn: d.querySelector('.c-hintEn').value, active: d.querySelector('.c-active').checked
+      }));
+      document.getElementById('chanAdd').onclick = () => { chans.channels = [...collect(), { name: '', address: '', target: '', price: 0, active: true }]; renderChannels(); };
+      document.getElementById('chanSave').onclick = act(async () => {
+        const r = await api('/api/admin/channels', 'PUT', { channels: collect() });
+        chans.channels = r.channels; renderChannels(); alert(L('Sparat.', 'Saved.'));
+      });
+      document.querySelectorAll('[data-chan-del]').forEach((b) => { b.onclick = () => { const l = collect(); l.splice(Number(b.dataset.chanDel), 1); chans.channels = l; renderChannels(); }; });
+      document.querySelectorAll('[data-chan-test]').forEach((b) => {
+        b.onclick = act(async () => {
+          const c = collect()[Number(b.dataset.chanTest)];
+          let number = '';
+          if (c.target.includes('{number}')) { number = prompt(L('Testnummer att skicka till?', 'Test number to send to?')); if (number === null) return; }
+          await api('/api/admin/channels/test', 'POST', { address: c.address, target: c.target, number });
+          alert(L('Testmeddelande skickat.', 'Test message sent.'));
+        });
+      });
+    }
+
     function renderMailTest() {
       document.getElementById('mailtest').innerHTML = `
         <div class="card">
@@ -445,6 +501,13 @@
       });
     }
 
+    // "Free" per round: no notification fee there
+    el.addEventListener('change', act(async (e) => {
+      const f = e.target.dataset && e.target.dataset.free;
+      if (!f) return;
+      await api(`/api/admin/rounds/${f}/free`, 'POST', { free: e.target.checked });
+      await reload();
+    }));
     el.addEventListener('click', act(async (e) => {
       const t = e.target.closest('button');
       if (!t) return;

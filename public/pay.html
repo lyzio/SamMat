@@ -32,7 +32,7 @@
         <div class="box">
           <div>${o.orderNumber ? `<strong>#${o.orderNumber}</strong> ` : ''}${esc(o.orderText)}</div>
           <div class="amount">${o.amount} kr</div>
-          ${o.share || o.alreadyPaid ? `<div class="muted" style="font-size:.88rem">${L('Mat', 'Food')} ${o.food} kr${o.share ? ` + ${esc(o.sharedLabel || L('gemensam kostnad', 'shared cost'))} ${o.share} kr` : ''}${o.alreadyPaid ? ` − ${L('redan betalt', 'already paid')} ${o.alreadyPaid} kr` : ''}</div>` : ''}
+          ${o.share || o.alreadyPaid || o.fee ? `<div class="muted" style="font-size:.88rem">${L('Mat', 'Food')} ${o.food} kr${o.fee ? ` + ${esc(o.feeLabel)} ${o.fee} kr` : ''}${o.share ? ` + ${esc(o.sharedLabel || L('gemensam kostnad', 'shared cost'))} ${o.share} kr` : ''}${o.alreadyPaid ? ` − ${L('redan betalt', 'already paid')} ${o.alreadyPaid} kr` : ''}</div>` : ''}
           ${o.food !== o.estimated ? `<div class="muted">${L(`Justerat efter kvittot – menypriset var ${o.estimated} kr.`, `Adjusted to the receipt – the menu price was ${o.estimated} kr.`)}</div>` : ''}
           <div class="muted" style="margin-top:4px">${L('Till', 'To')}: ${esc(o.swishNumber)} · ${L('Meddelande', 'Message')}: ”${esc(o.swishMessage)}”</div>
         </div>

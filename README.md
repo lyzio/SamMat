@@ -15,6 +15,7 @@ Folk beställer själva utan konto, du får en färdig orderlista till restauran
 - **Dricka med antal**: dryck läggs till med +/−. På orderlistan samlas den längst ner, eftersom alla hämtar sin dryck själva.
 - **Tillval per rätt**: tillval och bortval kan begränsas till vissa rätter.
 - **Storlekar**: en egen kategori per ställe/rätt, en standard och resten som tillägg på priset. Bara icke-standard skrivs i listorna.
+- **Aviseringssätt med pris**: admin lägger till sätt att få "Maten är här" (Signal, SMS m.m. via Apprise) med pris per avisering. Mejl är alltid gratis och standard. Avgiften blir en egen rad på beloppet; misslyckas sändningen får personen mejl och avgiften tas bort. Admin kan markera en runda som gratis.
 - **Ordernummer vid stängning**: numren delas ut när beställningen stängs, sorterade så att lika beställningar hamnar intill varandra. Valfritt maxantal beställningar per runda.
 - **Ändra eller avboka själv**: efter beställningen visas en länk som fungerar tills beställningen stänger. Webbläsaren kommer ihåg den.
 - **Orderlista utan priser** att läsa upp, kopiera eller skriva ut, t.ex. `#1 (Anna) Vesuvio - Bearnaisesås - Utan lök`, plus en sammanställning per rätt.

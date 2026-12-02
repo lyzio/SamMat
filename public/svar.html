@@ -37,6 +37,7 @@
           <div style="margin-top:8px">${esc(o.customerName)} · ${state}</div>
         </div>
         ${msg ? `<p style="margin-top:16px;font-size:1.05rem">${msg}</p>` : ''}
+        ${o.canChange && o.notify.channels.length ? `<div id="notifyBox" style="margin-top:16px">${notifyHtml(o.notify.channels, o.notify)}<button type="button" class="secondary" id="saveNotify" style="margin-top:8px">${L('Spara aviseringsval', 'Save notification choice')}</button></div>` : ''}
         ${o.canChange ? `
           <div class="row" style="margin-top:16px">
             <button class="go" data-a="yes" style="flex:1;padding:14px;font-size:1rem;${wanted === 'ja' && !o.confirmed ? 'box-shadow:0 0 0 3px var(--yellow)' : ''}" ${o.confirmed ? 'disabled' : ''}>✓ ${L('Jag vill ha maten', 'I want the food')}</button>
@@ -46,6 +47,11 @@
         : `<p class="muted" style="margin-top:16px">${L(`Beställningen är stängd – kontakta ${esc(o.creatorName)} om något ska ändras.`, `Ordering is closed – contact ${esc(o.creatorName)} if something needs to change.`)}</p>`}
         ${!o.cancelled ? '' : `<p class="muted" style="margin-top:14px">${L('Ångrat dig? Tryck på "Jag vill ha maten" så länge beställningen är öppen.', 'Changed your mind? Press "I want the food" while ordering is open.')}</p>`}
         ${o.cancelled && o.paid ? `<p class="muted">${L(`Du har redan swishat – ${esc(o.creatorName)} löser återbetalningen.`, `You have already paid – ${esc(o.creatorName)} will sort out the refund.`)}</p>` : ''}`;
+      const sn = document.getElementById('saveNotify');
+      if (sn) sn.onclick = act(async () => {
+        const next = await api('/api/answer/' + encodeURIComponent(token) + '/notify', 'PATCH', notifyRead(document.getElementById('notifyBox')));
+        render(next, `<span class="muted">${L('Aviseringsvalet är sparat ✓', 'Notification choice saved ✓')}</span>`);
+      });
       appEl.querySelectorAll('[data-a]').forEach((b) => {
         b.onclick = async () => {
           b.disabled = true;

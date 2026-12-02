@@ -30,9 +30,16 @@
       el.innerHTML = `<h1>${head}</h1>
         <p class="muted">${esc(o.customerName)} · ${esc(o.title)} · ${esc(o.placeName)}</p>
         <div class="box">${o.orderNumber ? `<strong>#${o.orderNumber}</strong> ` : ''}${esc(o.orderText)}</div>
+        ${o.canChange && o.notify.channels.length ? `<div id="notifyBox" style="margin:14px 0">${notifyHtml(o.notify.channels, o.notify)}<button type="button" class="secondary" id="saveNotify" style="margin-top:8px">${L('Spara aviseringsval', 'Save notification choice')}</button></div>` : ''}
         ${o.payLink ? `<a class="cta" href="${esc(o.payLink)}">${L('Betala med Swish', 'Pay with Swish')}</a>` : ''}
         ${buttons}
         <p style="margin-top:14px">${o.canChange ? `<a href="${esc(o.editLink)}">${L('Ändra beställningen', 'Change your order')}</a> · ` : ''}<a href="${esc(o.roundLink)}">${L('Till beställningssidan', 'To the order page')}</a></p>`;
+      const sn = document.getElementById('saveNotify');
+      if (sn) sn.onclick = act(async () => {
+        const next = await api('/api/verify/' + encodeURIComponent(token) + '/notify', 'PATCH', notifyRead(document.getElementById('notifyBox')));
+        render(next);
+        const m = document.createElement('p'); m.className = 'muted'; m.textContent = L('Sparat ✓', 'Saved ✓'); el.querySelector('#notifyBox').appendChild(m);
+      });
       el.querySelectorAll('[data-a]').forEach((b) => {
         b.onclick = act(async () => render(await api('/api/verify/' + encodeURIComponent(token), 'POST', { answer: b.dataset.a })));
       });

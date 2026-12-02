@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.15.0 – 2026-12-02
+- Notification channels with a price: "The food is here" can reach a person through a channel they choose. Channels are set up by the admin (max 5; name sv/en, hint sv/en, Apprise address, target, price per notification, active) and sent through Apprise, so Signal group, Signal to a number, SMS and anything else Apprise supports are just more channels. Mail is always there, free and the default.
+- The target is either fixed (e.g. a group, nothing to fill in) or a template with `{number}` (the person gives a phone number; checked and normalised, 070… becomes +46…).
+- Only "Maten är här" uses the chosen channel (one message per person naming their order). Confirmation, reminder and payment mails always go as mail.
+- The price is added to the person's amount as its own line ("Avisering – SMS: 3 kr"), also in the payment mail and on the payment page. In `/admin` the owner can mark a round as free: no notification fee there.
+- If sending fails (or the channel was switched off), the person gets the mail instead and the fee is removed.
+- The choice can be changed in the order form, and on the confirm page and the reminder page while ordering is open.
+- Phone numbers are stored only on the order, deleted with it, listed on the privacy page, and never sent to webhooks. Webhooks are unchanged.
+- With no channels set up everything works as in 2.14.0.
+
 ## 2.14.0 – 2026-12-02
 - Order numbers are given when ordering closes, not before. While the round is open there is no number; at close the live orders are numbered from #1, sorted by dish, size, add-ons, removals and name, so identical orders end up next to each other. On reopen the numbers already given stay and new orders get the next free ones; an order approved or restored after close also gets the next free number. Organiser routes use an internal reference, so nothing breaks.
 - Optional maximum number of orders per round (set when creating or in the round settings). Counts every order that is not cancelled, enforced by the server. A full round shows a "full" message instead of the form.
