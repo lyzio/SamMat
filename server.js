@@ -232,7 +232,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS place_sizes (
 addCols('favorites', [['size', "TEXT NOT NULL DEFAULT ''"]]);
 
 // v2.15.0: notification channels. Order keeps the choice (channel id, number, locked price) and whether sending failed.
-addCols('orders', [['notify_channel', 'INTEGER'], ['notify_number', 'TEXT'], ['notify_price', 'INTEGER NOT NULL DEFAULT 0'], ['notify_failed_at', 'TEXT'], ['notify_push', 'TEXT'], ['code', 'TEXT']]);
+addCols('orders', [['notify_channel', 'INTEGER'], ['notify_number', 'TEXT'], ['notify_price', 'INTEGER NOT NULL DEFAULT 0'], ['notify_failed_at', 'TEXT'], ['notify_push', 'TEXT'], ['code', 'TEXT'], ['notify_list', 'TEXT']]);
+addCols('rounds', [['off_channels', 'TEXT']]);
+// 2.19.0: an order keeps a list of chosen notification channels [{c: channel id, p: price when chosen, f: failed-at or null}]. Orders from before get it here.
+for (const o of db.prepare("SELECT id, notify_channel, notify_price, notify_failed_at FROM orders WHERE notify_list IS NULL").all()) {
+  db.prepare('UPDATE orders SET notify_list = ? WHERE id = ?').run(JSON.stringify(o.notify_channel ? [{ c: o.notify_channel, p: o.notify_price || 0, f: o.notify_failed_at || null }] : []), o.id);
+}
 addCols('rounds', [['free_notify', 'INTEGER NOT NULL DEFAULT 0'], ['fee_mail_at', 'TEXT'], ['fee_auto_at', 'TEXT']]);
 // v2.17.0: a six-digit code per order, unique within its round. Lets a person open their order on another device.
 function newCode(roundId) {
@@ -291,7 +296,13 @@ function normNumber(v) {
   if (/^00\d/.test(s)) s = '+' + s.slice(2); else if (/^0\d/.test(s)) s = '+46' + s.slice(1);
   return /^\+\d{8,15}$/.test(s) ? s : null;
 }
-const channelsFor = (r) => getChannels().filter((c) => c.active).map((c) => ({
+const chosen = (o) => { try { const l = JSON.parse(o.notify_list || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
+const offIds = (r) => { try { const l = JSON.parse(r.off_channels || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
+// A channel with a price can be switched off by the organiser for the round (free ways always stay)
+const channelOn = (c, r) => c.active && !(c.price > 0 && offIds(r).includes(c.id));
+// The ids of paid channels the organiser switched off, as JSON for the round
+const offList = (v) => JSON.stringify([...new Set((Array.isArray(v) ? v : []).map(toInt).filter((id) => { const c = getChannels().find((x) => x.id === id); return c && c.price > 0; }))]);
+const channelsFor = (r) => getChannels().filter((c) => channelOn(c, r)).map((c) => ({
   id: c.id, name: c.name, nameEn: c.nameEn || '', hint: c.hint || '', hintEn: c.hintEn || '',
   price: c.price, needsNumber: needsNumber(c), push: c.type === 'webpush'
 }));
@@ -307,24 +318,27 @@ function pushSubOk(sub) {
   } catch { return null; }
 }
 function notifyChoice(b, r, req, old) {
-  const id = toInt(b.notifyChannel);
-  if (!id || b.notifyChannel === null || b.notifyChannel === '') return { channel: null, number: null, price: 0, push: null };
-  const c = getChannels().find((x) => x.id === id && x.active);
-  if (!c) return { error: T(req, 'Aviseringssättet finns inte längre – välj om.', 'That notification option is no longer available – please choose again.') };
-  if (c.type === 'webpush') {
-    const sub = pushSubOk(b.notifyPush);
-    if (sub) return { channel: c.id, number: null, price: c.price, push: JSON.stringify(sub) };
-    if (old && old.notify_push && old.notify_channel === c.id) return { channel: c.id, number: null, price: c.price, push: old.notify_push }; // keep what is already switched on
-    return { error: T(req, 'Slå på notiser i appen först (SamMat måste ligga på hemskärmen), eller välj mejl.', 'Turn on notifications in the app first (SamMat must be on the Home Screen), or choose e-mail.') };
+  let ids = Array.isArray(b.notifyChannels) ? b.notifyChannels : (b.notifyChannel ? [b.notifyChannel] : []);
+  ids = [...new Set(ids.map(toInt).filter(Boolean))];
+  const had = old ? chosen(old).map((e) => e.c) : [];
+  let number = null; let push = null; const list = [];
+  for (const id of ids) {
+    const c = getChannels().find((x) => x.id === id && channelOn(x, r));
+    if (!c) return { error: T(req, 'Aviseringssättet finns inte längre – välj om.', 'That notification option is no longer available – please choose again.') };
+    if (c.type === 'webpush') {
+      const sub = pushSubOk(b.notifyPush);
+      if (sub) push = JSON.stringify(sub);
+      else if (old && old.notify_push && had.includes(c.id)) push = old.notify_push; // keep what is already switched on
+      else return { error: T(req, 'Slå på notiser i appen först (SamMat måste ligga på hemskärmen), eller avmarkera webbnotisen.', 'Turn on notifications in the app first (SamMat must be on the Home Screen), or untick web notification.') };
+    } else if (needsNumber(c)) {
+      number = normNumber(b.notifyNumber);
+      if (!number) return { error: T(req, 'Ange ett giltigt telefonnummer (t.ex. 070-123 45 67).', 'Enter a valid phone number (e.g. 070-123 45 67).') };
+    }
+    list.push({ c: c.id, p: c.price, f: null });
   }
-  let number = null;
-  if (needsNumber(c)) {
-    number = normNumber(b.notifyNumber);
-    if (!number) return { error: T(req, 'Ange ett giltigt telefonnummer (t.ex. 070-123 45 67).', 'Enter a valid phone number (e.g. 070-123 45 67).') };
-  }
-  return { channel: c.id, number, price: c.price, push: null };
+  return { list: JSON.stringify(list), number, push };
 }
-const notifyView = (o, r) => ({ channels: channelsFor(r), channelId: o.notify_channel || null, number: o.notify_number || '', failed: Boolean(o.notify_failed_at), hasPush: Boolean(o.notify_push) });
+const notifyView = (o, r) => { const l = chosen(o); return { channels: channelsFor(r), channelIds: l.map((e) => e.c), channelId: l.length ? l[0].c : null, failedIds: l.filter((e) => e.f).map((e) => e.c), number: o.notify_number || '', failed: l.some((e) => e.f), hasPush: Boolean(o.notify_push) }; };
 
 // ---------- Money ----------
 // Shared cost (e.g. delivery) split equally over active orders in whole kronor; the first orders take the remainder.
@@ -345,7 +359,7 @@ function money(o, shares) {
   const out = o.cancelled_at || !o.verified_at; // cancelled or not yet confirmed: nothing to pay
   const share = out ? 0 : (shares.get(o.id) || 0);
   // Notification fee: its own line; none in a free round, and none if the sending failed (the person got a mail instead)
-  const fee = out || o.notify_failed_at || !o.notify_channel ? 0 : (o.notify_price || 0);
+  const fee = out ? 0 : chosen(o).reduce((sum, e) => sum + (e.f ? 0 : e.p || 0), 0);
   const owed = out ? 0 : food + share + fee;
   const paid = o.paid_amount || 0;
   return { food, share, fee, owed, paid, outstanding: Math.max(0, owed - paid), isPaid: owed > 0 && paid >= owed };
@@ -513,6 +527,8 @@ function manageRound(r) {
   return {
     ...publicRound(r),
     freeNotify: Boolean(r.free_notify),
+    offChannels: offIds(r),
+    paidChannels: getChannels().filter((c) => c.active && c.price > 0).map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn || '', price: c.price })),
     id: r.id,
     pin: r.pin,
     placeId: r.place_id,
@@ -904,6 +920,7 @@ app.post('/api/rounds', async (req, res) => {
   const sharedLabel = clean(req.body.sharedLabel, 40);
   const payRemindHours = [0, 2, 4, 24, 48].includes(toInt(req.body.payRemindHours)) ? toInt(req.body.payRemindHours) : 0;
   const maxOrders = parseMax(req.body.maxOrders);
+  const offChannels = offList(req.body.offChannels);
 
   if (!place) return res.status(400).json({ error: 'Välj ett ställe.' });
   if (!creatorName) return res.status(400).json({ error: 'Ange ditt namn.' });
@@ -921,10 +938,10 @@ app.post('/api/rounds', async (req, res) => {
   const pin = newPin();
   const info = db.prepare(`
     INSERT INTO rounds (slug, pin, name, place_id, swish_number, creator_name, creator_email, food_eta, close_at, mail_orders,
-                        event_date, reminder_at, confirm, pay_mode, shared_cost, shared_label, pay_remind_hours, company_id, lang, max_orders, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        event_date, reminder_at, confirm, pay_mode, shared_cost, shared_label, pay_remind_hours, company_id, lang, max_orders, off_channels, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(slug, pin, name, placeId, swishNumber, creatorName, creatorEmail, foodEta, close.value, mailOrders ? 1 : 0,
-    eventDate.value, reminder.value, confirm ? 1 : 0, payMode, sharedCost, sharedLabel, payRemindHours, companyId, langOf(req), maxOrders.value, new Date().toISOString());
+    eventDate.value, reminder.value, confirm ? 1 : 0, payMode, sharedCost, sharedLabel, payRemindHours, companyId, langOf(req), maxOrders.value, offChannels, new Date().toISOString());
   recent.push(now);
   createLog.set(req.ip, recent);
 
@@ -1110,10 +1127,10 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
     const now = new Date().toISOString();
     orderId = Number(db.prepare(`
       INSERT INTO orders (round_id, nr, customer_name, email, item_name, base_price, addons_text, removals_text, extras_text, extras,
-                          selection, lang, total_price, pay_token, confirmed_at, created_at, verified_at, verify_token, size_text, notify_channel, notify_number, notify_price, notify_push, code)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          selection, lang, total_price, pay_token, confirmed_at, created_at, verified_at, verify_token, size_text, notify_list, notify_number, notify_push, code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(r.id, nr, o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson,
-      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? now : null, now, VERIFY ? null : now, VERIFY ? newToken() : null, o.sizeText, o.notify.channel, o.notify.number, o.notify.price, o.notify.push, newCode(r.id)).lastInsertRowid);
+      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? now : null, now, VERIFY ? null : now, VERIFY ? newToken() : null, o.sizeText, o.notify.list, o.notify.number, o.notify.push, newCode(r.id)).lastInsertRowid);
   })();
   saveFavorite(r, o, req.body.remember);
 
@@ -1167,9 +1184,9 @@ app.put('/api/order/:token', async (req, res) => {
   }
   db.prepare(`
     UPDATE orders SET customer_name = ?, email = ?, item_name = ?, base_price = ?, addons_text = ?, removals_text = ?, extras_text = ?,
-      extras = ?, selection = ?, total_price = ?, final_price = NULL, cancelled_at = NULL, lang = ?, updated_at = ?, size_text = ?, notify_channel = ?, notify_number = ?, notify_price = ?, notify_push = ?, notify_failed_at = NULL WHERE id = ?
+      extras = ?, selection = ?, total_price = ?, final_price = NULL, cancelled_at = NULL, lang = ?, updated_at = ?, size_text = ?, notify_list = ?, notify_number = ?, notify_push = ?, notify_failed_at = NULL WHERE id = ?
   `).run(o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson, o.selection,
-    o.totalPrice, langOf(req), new Date().toISOString(), o.sizeText, o.notify.channel, o.notify.number, o.notify.price, o.notify.push, old.id);
+    o.totalPrice, langOf(req), new Date().toISOString(), o.sizeText, o.notify.list, o.notify.number, o.notify.push, old.id);
   saveFavorite(r, o, req.body.remember);
   // A new address has to be confirmed again; other changes keep the status
   let verifySent;
@@ -1290,7 +1307,7 @@ app.post('/api/forget', (req, res) => {
   res.json({ ok: true, removed: info.changes });
 });
 
-app.get('/api/info', (req, res) => res.json({ notifyChannels: getChannels().some((c) => c.active), notifyNumbers: getChannels().some((c) => c.active && needsNumber(c)), favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), verifyOrders: VERIFY, translate: tr.provider, hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
+app.get('/api/info', (req, res) => res.json({ paidChannels: getChannels().filter((c) => c.active && c.price > 0).map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn || '', price: c.price })), notifyChannels: getChannels().some((c) => c.active), notifyNumbers: getChannels().some((c) => c.active && needsNumber(c)), favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), verifyOrders: VERIFY, translate: tr.provider, hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
   createPinDigits: /^\d{4,8}$/.test(CREATE_PIN) ? CREATE_PIN.length : 0 }));
 
 // Check the start-a-round PIN before the form is filled in (same lockout as other PINs)
@@ -1300,7 +1317,7 @@ app.post('/api/create-pin', (req, res) => {
   res.json({ ok: true });
 });
 
-const notifyLabel = (o, L) => { const c = channelById(o.notify_channel); return `${M(L, 'Avisering', 'Notification')} – ${c ? (L === 'en' && c.nameEn ? c.nameEn : c.name) : ''}`; };
+const notifyLabel = (o, L) => `${M(L, 'Avisering', 'Notification')} – ${chosen(o).filter((e) => !e.f && e.p > 0).map((e) => { const c = channelById(e.c); return c ? (L === 'en' && c.nameEn ? c.nameEn : c.name) : ''; }).filter(Boolean).join(', ')}`;
 // Payment page data (link from the payment mail)
 app.get('/api/pay/:token', async (req, res) => {
   const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
@@ -1344,7 +1361,7 @@ function setNotify(o, r, req, res, viewOf) {
   if (!r.is_open) return res.status(400).json({ error: T(req, `Beställningen är redan stängd – kontakta ${r.creator_name}.`, `Ordering is already closed – contact ${r.creator_name}.`) });
   const n = notifyChoice(req.body, r, req, o);
   if (n.error) return res.status(400).json({ error: n.error });
-  db.prepare('UPDATE orders SET notify_channel = ?, notify_number = ?, notify_price = ?, notify_push = ?, notify_failed_at = NULL WHERE id = ?').run(n.channel, n.number, n.price, n.push, o.id);
+  db.prepare('UPDATE orders SET notify_list = ?, notify_number = ?, notify_push = ?, notify_failed_at = NULL WHERE id = ?').run(n.list, n.number, n.push, o.id);
   res.json(viewOf(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id)));
 }
 app.patch('/api/answer/:token/notify', (req, res) => {
@@ -1393,11 +1410,13 @@ async function feeBoxFor(r, opts = {}) {
   const sh = sharesFor(r.id);
   const by = new Map(); let total = 0;
   for (const o of ordersOf(r.id)) {
-    const fee = money(o, sh).fee;
-    if (fee <= 0) continue;
-    const name = (channelById(o.notify_channel) || {}).name || '?';
-    const g = by.get(name) || { name, count: 0, fee: 0 };
-    g.count += 1; g.fee += fee; total += fee; by.set(name, g);
+    if (money(o, sh).fee <= 0) continue; // cancelled or not confirmed
+    for (const e of chosen(o)) {
+      if (e.f || !(e.p > 0)) continue;
+      const name = (channelById(e.c) || {}).name || '?';
+      const g = by.get(name) || { name, count: 0, fee: 0 };
+      g.count += 1; g.fee += e.p; total += e.p; by.set(name, g);
+    }
   }
   if (!total) return null;
   const number = getSetting('fee_swish', '');
@@ -1467,7 +1486,7 @@ app.get('/api/rounds/:slug/manage', requireRound, async (req, res) => {
     feeBox: await feeBoxFor(req.round),
     round: manageRound(req.round),
     orders: (() => { const sh = sharesFor(req.round.id); return allOrdersOf(req.round.id).map((o) => ({ ...money(o, sh),
-      order_number: o.num, ref: o.nr, size_text: o.size_text, notify_channel: (channelById(o.notify_channel) || {}).name || null, notify_failed: Boolean(o.notify_failed_at), customer_name: o.customer_name, email: o.email, item_name: o.item_name,
+      order_number: o.num, ref: o.nr, size_text: o.size_text, notify_channel: chosen(o).map((e) => (channelById(e.c) || {}).name).filter(Boolean).join(', ') || null, notify_failed: chosen(o).some((e) => e.f), customer_name: o.customer_name, email: o.email, item_name: o.item_name,
       addons_text: o.addons_text, removals_text: o.removals_text, extras_text: o.extras_text, extras: JSON.parse(o.extras || '[]'),
       updated_at: o.updated_at, total_price: o.total_price,
       final_price: o.final_price, paid_amount: o.paid_amount, food_mail_at: o.food_mail_at, pay_mail_at: o.pay_mail_at, created_at: o.created_at,
@@ -1520,6 +1539,7 @@ app.patch('/api/rounds/:slug', requireRound, (req, res) => {
     if (m.error) return res.status(400).json({ error: m.error });
     set.max_orders = m.value;
   }
+  if ('offChannels' in b) set.off_channels = offList(b.offChannels);
   if ('sharedCost' in b) set.shared_cost = Math.max(0, Math.min(100000, toInt(b.sharedCost) || 0));
   if ('sharedLabel' in b) set.shared_label = clean(b.sharedLabel, 40);
   if ('payRemindHours' in b) set.pay_remind_hours = [0, 2, 4, 24, 48].includes(toInt(b.payRemindHours)) ? toInt(b.payRemindHours) : 0;
@@ -1536,6 +1556,13 @@ app.patch('/api/rounds/:slug', requireRound, (req, res) => {
     db.prepare(`UPDATE rounds SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => set[k]), r.id);
   }
   const updated = getRoundById(r.id);
+  if ('offChannels' in b) { // a way that was switched off is removed from the orders already made (they keep the mail, and lose that fee)
+    const off = offIds(updated);
+    for (const o of db.prepare('SELECT id, notify_list FROM orders WHERE round_id = ?').all(r.id)) {
+      const l = chosen(o); const keep = l.filter((e) => !off.includes(e.c));
+      if (keep.length !== l.length) db.prepare('UPDATE orders SET notify_list = ? WHERE id = ?').run(JSON.stringify(keep), o.id);
+    }
+  }
   if ('name' in b || 'sharedLabel' in b) tr.sync({ roundId: r.id });
   if (r.is_open && !updated.is_open) { numberOrders(r.id); onClosed(getRoundById(r.id)).catch(() => {}); emit('round.closed', updated); }
   res.json({ ok: true, round: manageRound(updated) });
@@ -1894,44 +1921,40 @@ async function pushTo(o, title, body, url) {
 }
 // Payment: a notification that opens the payment page. Best effort; a failure does not change any fee.
 function pushPay(order, round, outstanding) {
-  const c = order.notify_channel ? channelById(order.notify_channel) : null;
-  if (!c || c.type !== 'webpush' || !c.active || !order.notify_push || order.notify_failed_at || !outstanding) return;
+  const e = chosen(order).find((x) => { const cc = channelById(x.c); return cc && cc.type === 'webpush'; });
+  const c = e ? channelById(e.c) : null;
+  if (!c || !c.active || !order.notify_push || e.f || !outstanding) return;
   const L = order.lang === 'en' ? 'en' : 'sv';
   pushTo(order, 'SamMat', M(L, `Dags att betala ${outstanding} kr till ${round.creator_name}`, `Time to pay ${outstanding} kr to ${round.creator_name}`), `/pay/${order.pay_token}`)
     .catch((e) => console.error(`Betalnotis #${order.nr}:`, e.statusCode || '', e.message));
 }
+// "The food is here": the mail always goes to everyone; every extra way the person ticked is sent too. A way that fails loses its own fee.
 async function sendChannels(r, orders, both) {
-  const rest = []; let viaChannel = 0; let fellBack = 0; let pushed = 0;
+  let viaChannel = 0; let fellBack = 0; let pushed = 0;
   for (const o of orders) {
-    const c = o.notify_channel ? channelById(o.notify_channel) : null;
-    if (!o.notify_channel) { rest.push(o); continue; }
-    if (c && c.type === 'webpush') { // in addition to the mail, never instead of it
-      rest.push(o);
+    const list = chosen(o); let changed = false;
+    for (const e of list) {
+      if (e.f) continue;
+      const c = channelById(e.c);
       try {
-        if (!c.active || !o.notify_push) throw new Error('kanalen är avstängd');
-        const L = o.lang === 'en' ? 'en' : 'sv';
-        await pushTo(o, 'SamMat', `🍽️ ${M(L, `Maten från ${r.place_name} är här!`, `The food from ${r.place_name} is here!`)} ${M(L, 'Din beställning', 'Your order')}: ${tag(o)}${orderTextFull(o)}`, `/r/${r.slug}`);
-        pushed += 1;
-      } catch (e) {
-        console.error(`Webbnotis till ${o.num ? '#' + o.num : o.customer_name} misslyckades:`, e.statusCode || '', e.message);
-        db.prepare('UPDATE orders SET notify_failed_at = ? WHERE id = ?').run(new Date().toISOString(), o.id);
-        fellBack += 1;
+        if (c && c.type === 'webpush') {
+          if (!c.active || !o.notify_push) throw new Error('kanalen är avstängd');
+          const L = o.lang === 'en' ? 'en' : 'sv';
+          await pushTo(o, 'SamMat', `🍽️ ${M(L, `Maten från ${r.place_name} är här!`, `The food from ${r.place_name} is here!`)} ${M(L, 'Din beställning', 'Your order')}: ${tag(o)}${orderTextFull(o)}`, `/r/${r.slug}`);
+          pushed += 1;
+        } else {
+          if (!c || !c.active || (needsNumber(c) && !o.notify_number)) throw new Error('kanalen är avstängd');
+          await sendViaChannel(c, o, r, both ? both[o.lang === 'en' ? 'en' : 'sv'] : '');
+          viaChannel += 1;
+        }
+      } catch (err) {
+        console.error(`Avisering (${(c && c.name) || e.c}) till ${o.num ? '#' + o.num : o.customer_name} misslyckades:`, err.statusCode || '', err.message);
+        e.f = new Date().toISOString(); changed = true; fellBack += 1;
       }
-      continue;
     }
-    try {
-      if (!c || !c.active || (needsNumber(c) && !o.notify_number)) throw new Error('kanalen är avstängd');
-      await sendViaChannel(c, o, r, both ? both[o.lang === 'en' ? 'en' : 'sv'] : '');
-      db.prepare('UPDATE orders SET food_mail_at = ? WHERE id = ?').run(new Date().toISOString(), o.id);
-      viaChannel += 1;
-    } catch (e) {
-      console.error(`Avisering till ${o.num ? '#' + o.num : o.customer_name} misslyckades, mejl i stället:`, e.message);
-      db.prepare('UPDATE orders SET notify_failed_at = ? WHERE id = ?').run(new Date().toISOString(), o.id);
-      rest.push({ ...o, notify_failed_at: true });
-      fellBack += 1;
-    }
+    if (changed) db.prepare('UPDATE orders SET notify_list = ? WHERE id = ?').run(JSON.stringify(list), o.id);
   }
-  return { rest, viaChannel, fellBack, pushed };
+  return { rest: orders, viaChannel, fellBack, pushed };
 }
 
 async function sendBatch(orders, build, stampCol) {
@@ -1965,7 +1988,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
     if (sendingRounds.has(r.id)) return res.status(409).json({ error: 'Ett utskick pågår redan.' });
     sendingRounds.add(r.id);
     try {
-      const ch = await sendChannels(r, ordersOf(r.id).filter((o) => o.notify_channel), await tr.once(extra));
+      const ch = await sendChannels(r, ordersOf(r.id).filter((o) => chosen(o).length), await tr.once(extra));
       return res.json({ sent: ch.viaChannel + ch.pushed, failed: 0, viaChannel: ch.viaChannel, pushed: ch.pushed, fellBack: ch.fellBack, webhookOnly: !ch.viaChannel && !ch.pushed });
     } finally { sendingRounds.delete(r.id); }
   }
@@ -1977,7 +2000,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
     const ch = await sendChannels(r, ordersOf(r.id), both);
     const out = await sendBatch(ch.rest, (o) => foodMail(o, r, both), 'food_mail_at');
     await autoFeeMail(r.id);
-    res.json({ ...out, sent: out.sent + ch.viaChannel, viaChannel: ch.viaChannel, pushed: ch.pushed, fellBack: ch.fellBack });
+    res.json({ ...out, viaChannel: ch.viaChannel, pushed: ch.pushed, fellBack: ch.fellBack });
   } finally { sendingRounds.delete(r.id); }
 });
 

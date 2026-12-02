@@ -242,15 +242,15 @@ const myOrders = {
 // (the notification address belongs to the browser or app where it was made, so it is not switched on there).
 function notifyHtml(channels, choice, opts = {}) {
   if (!channels || !channels.length) return '';
-  const cur = (choice && choice.channelId) || '';
+  const cur = new Set(((choice && (choice.channelIds || (choice.channelId ? [choice.channelId] : []))) || []).map(String));
   const nm = (c) => L(c.name, c.nameEn || c.name);
   const row = (value, label, price, hint, number, push) => `<label class="opt-row" style="flex-wrap:wrap">
-      <span><input type="radio" name="notify" value="${value}" ${push ? 'data-push="1"' : ''} ${push && opts.noPush ? 'data-nopush="1"' : ''}
-        ${push && opts.noPush && String(cur) !== String(value) ? 'disabled' : ''} ${String(cur) === String(value) ? 'checked' : ''} /> ${esc(label)}</span>
+      <span><input type="checkbox" name="notify" value="${value}" ${push ? 'data-push="1"' : ''} ${push && opts.noPush ? 'data-nopush="1"' : ''}
+        ${value === '' ? 'checked disabled' : ''} ${push && opts.noPush && !cur.has(String(value)) ? 'disabled' : ''} ${cur.has(String(value)) ? 'checked' : ''} /> ${esc(label)}</span>
       <span class="price">${price}</span>
       ${hint ? `<span class="muted" style="flex-basis:100%;font-size:.82rem;margin-left:24px">${esc(hint)}</span>` : ''}
       ${number ? `<input type="tel" class="notify-number" data-for="${value}" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="${L('Telefonnummer', 'Phone number')}"
-        value="${String(cur) === String(value) ? esc(choice.number || '') : ''}" style="flex-basis:100%;margin:6px 0 0 24px;max-width:240px" />` : ''}
+        value="${cur.has(String(value)) ? esc(choice.number || '') : ''}" style="flex-basis:100%;margin:6px 0 0 24px;max-width:240px" />` : ''}
     </label>`;
   const pushBox = (c) => `<div class="push-box muted" data-for="${c.id}" ${opts.noPush ? 'data-nopush="1"' : ''} style="margin:-2px 0 8px 24px;font-size:.82rem">
       ${L('Vid val av webbnotis behöver du först spara SamMat på telefonen som en app.', 'To use web notifications you first need to save SamMat to your phone as an app.')} <a href="/guide/app">${L('Guide', 'Guide')}</a>
@@ -259,7 +259,7 @@ function notifyHtml(channels, choice, opts = {}) {
         : `<button type="button" class="secondary small push-enable" style="margin-top:4px">${L('Slå på notiser i den här webbläsaren', 'Turn on notifications in this browser')}</button>`}
     </div>`;
   const paid = channels.some((c) => c.price > 0);
-  return `<div class="notify-box"><label>${L('Hur vill du få veta när maten är här?', 'How do you want to know when the food is here?')}</label>
+  return `<div class="notify-box"><label>${L('Hur vill du få veta när maten är här?', 'How do you want to know when the food is here?')} <span class="muted" style="font-size:.8rem">(${L('mejl går alltid, välj fler om du vill', 'e-mail always goes out, pick more if you like')})</span></label>
     ${paid ? `<p class="muted" style="font-size:.8rem;margin:2px 0 6px">${L('Eventuella avgifter för aviseringar går till drift och underhåll av aviseringstjänsterna och till betalning av meddelanden som skickas.', 'Any notification fees go towards running and maintaining the notification services and paying for the messages sent.')}</p>` : ''}
     <div class="opt-list">
       ${row('', L('Mejl', 'E-mail'), L('gratis', 'free'), '', false, false)}
@@ -268,11 +268,11 @@ function notifyHtml(channels, choice, opts = {}) {
     ${choice && choice.failed ? `<p class="muted" style="font-size:.82rem">${L('Förra försöket gick inte att skicka – du fick mejl i stället.', 'The last attempt could not be sent – you got an e-mail instead.')}</p>` : ''}</div>`;
 }
 function notifyRead(root = document) {
-  const r = root.querySelector('input[name="notify"]:checked');
-  const id = r && r.value ? Number(r.value) : null;
-  const num = id ? root.querySelector(`.notify-number[data-for="${id}"]`) : null;
-  const isPush = r && r.dataset.push && !r.dataset.nopush;
-  return { notifyChannel: id, notifyNumber: num ? num.value.trim() : '', notifyPush: isPush ? (window.__pushSub || null) : null };
+  const sel = [...root.querySelectorAll('input[name="notify"]:checked')].filter((x) => x.value);
+  const ids = sel.map((x) => Number(x.value));
+  const nums = ids.map((id) => root.querySelector(`.notify-number[data-for="${id}"]`)).filter(Boolean).map((n) => n.value.trim()).filter(Boolean);
+  const isPush = sel.some((x) => x.dataset.push && !x.dataset.nopush);
+  return { notifyChannels: ids, notifyNumber: nums[0] || '', notifyPush: isPush ? (window.__pushSub || null) : null };
 }
 // ---------- Web push (2.17.0) ----------
 window.__pushSub = null;

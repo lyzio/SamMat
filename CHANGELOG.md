@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.19.0 – 2026-12-02
+- **Several ways to be notified.** The choice is now checkboxes: e-mail is always ticked (and cannot be unticked), and the person can add any of the other ways. Every paid way costs its own price and the prices are added. If one way fails, only that way's fee is removed; the others still count.
+- **E-mail always goes out** for "Maten är här", and the extra ways are sent in addition (before, a chosen channel replaced the mail unless it failed).
+- **The organiser can switch off the ways that cost money** in a round (when starting it, and later in the round settings). A way that is switched off is removed from orders already made, together with its fee. Free ways cannot be switched off.
+- Orders made before now are converted when the server starts.
+
 ## 2.18.0 – 2026-12-02
 - New webhook format **Signal (group, direct)**: SamMat sends straight to your Signal API (address, sender number, a `group.…` id), so Apprise is not needed. Groups only. Same checks as the Signal channel (cut-off group ids are refused, `signal://` addresses are accepted), and a failed test shows what the service answered.
 - A Signal webhook can hold the group's name and its **open invitation link**. The start page then shows "Gå med i gruppen … för att få notiser om öppnade lunchrundor samt aviseringar" with the link, only when the webhook's location/company filter fits the chosen filter.

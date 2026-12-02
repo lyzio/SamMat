@@ -393,6 +393,9 @@
                 ${COMPANIES.map((c) => `<option value="${c.id}" ${c.id === r.companyId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>` : ''}
               <label for="sMax">${L('Max antal beställningar (tomt = ingen gräns)', 'Maximum number of orders (empty = no limit)')}</label>
               <input id="sMax" type="number" min="1" max="500" value="${r.maxOrders || ''}" />
+              ${(r.paidChannels || []).length ? `<label>${L('Aviseringssätt med avgift', 'Notification ways with a fee')}</label>
+              <p class="muted" style="margin:0 0 4px;font-size:.82rem">${L('Bocka ur de sätt du inte vill stå för. De tas bort från redan gjorda beställningar. Mejl går alltid.', 'Untick the ways you do not want to be responsible for. They are removed from orders already made. E-mail always goes out.')}</p>
+              ${r.paidChannels.map((c) => `<label class="check" style="margin:0"><input type="checkbox" class="ch-on" value="${c.id}" ${(r.offChannels || []).includes(c.id) ? '' : 'checked'} /><span>${esc(L(c.name, c.nameEn || c.name))} – ${c.price} kr</span></label>`).join('')}` : ''}
               <label for="sPay">${L('Betalning', 'Payment')}</label>
               <select id="sPay">
                 <option value="after" ${r.payMode === 'after' ? 'selected' : ''}>${L('Efter maten – betalningsmejl', 'After the food – payment mail')}</option>
@@ -422,6 +425,7 @@
           eventDate: $('sDate').value,
           payMode: $('sPay').value,
           maxOrders: $('sMax').value ? Number($('sMax').value) : null,
+          ...(document.querySelector('.ch-on') ? { offChannels: [...document.querySelectorAll('.ch-on:not(:checked)')].map((c) => Number(c.value)) } : {}),
           ...($('sComp') ? { companyId: $('sComp').value ? Number($('sComp').value) : null } : {}),
           ...($('sPayRemind') ? { payRemindHours: Number($('sPayRemind').value) } : {}),
           closeAt: $('sClose').value ? new Date($('sClose').value).toISOString() : null,

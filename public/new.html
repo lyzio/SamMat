@@ -20,7 +20,7 @@
 
   <script>
     const appEl = document.getElementById('app');
-    let mailConfigured = false;
+    let mailConfigured = false; let paidChannels = [];
     let createPinValue = '';
 
     // Step 1 when CREATE_PIN is set: a page with only the PIN, before the form.
@@ -87,7 +87,7 @@
 
     async function init() {
       const [places, rounds, info] = await Promise.all([api('/api/places'), api('/api/rounds'), api('/api/info')]);
-      mailConfigured = rounds.mailConfigured;
+      mailConfigured = rounds.mailConfigured; paidChannels = info.paidChannels || [];
       const locs = rounds.locations || [];
       let loc = store.get('sammat_location');
       if (loc && !locs.some((l) => String(l.id) === loc)) loc = '';
@@ -150,6 +150,9 @@
           <p class="muted" style="margin:4px 0 0;font-size:.82rem">${L('Delas lika på alla som beställer. Kan ändras senare.', 'Split equally between everyone who orders. Can be changed later.')}</p>
           <label for="maxOrders">${L('Max antal beställningar', 'Maximum number of orders')} ${optional}</label>
           <input id="maxOrders" type="number" min="1" max="500" placeholder="${L('Ingen gräns', 'No limit')}" />
+          ${paidChannels.length ? `<label>${L('Aviseringssätt med avgift', 'Notification ways with a fee')}</label>
+          <p class="muted" style="margin:0 0 4px;font-size:.82rem">${L('Avgiften läggs på personens belopp, och du för den vidare till admin. Bocka ur de sätt du inte vill stå för. Mejl går alltid.', 'The fee is added to the person\'s amount, and you forward it to the admin. Untick the ways you do not want to be responsible for. E-mail always goes out.')}</p>
+          ${paidChannels.map((c) => `<label class="check" style="margin:0"><input type="checkbox" class="ch-on" value="${c.id}" checked /><span>${esc(L(c.name, c.nameEn || c.name))} – ${c.price} kr</span></label>`).join('')}` : ''}
           ${mailConfigured ? `<label for="payRemind">${L('Påminn de som inte betalat', "Remind those who haven't paid")}</label>
           <select id="payRemind">
             ${opt(0, 'Nej', 'No')}${opt(2, '2 timmar efter betalningsmejlet', '2 hours after the payment mail')}${opt(4, '4 timmar efter', '4 hours after')}
@@ -246,6 +249,7 @@
           sharedLabel: $('shLabel').value.trim(),
           sharedCost: Number($('shCost').value || 0),
           maxOrders: $('maxOrders').value ? Number($('maxOrders').value) : null,
+          offChannels: [...document.querySelectorAll('.ch-on:not(:checked)')].map((c) => Number(c.value)),
           payRemindHours: $('payRemind') ? Number($('payRemind').value) : 0,
           closeAt: closeIso(),
           foodEta: $('eta').value,
