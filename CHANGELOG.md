@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.17.0 – 2026-12-02
+- New notification channel type **Web notification** (admin sets name, hint, price, active; no address needed). People who choose it must first save SamMat to their phone as an app; the form shows an info text, a link to the new guide `/guide/app` (Swedish/English, iPhone and Android) and a button to turn notifications on.
+- The mail always goes out; the web notification is an extra. If the phone address is dead (404/410) or refused, the fee is removed and the mail is still sent.
+- A web notification also goes with the payment mail (automatic reminder, organiser's payment mail, pay-now mail) and opens the payment page. A failure there has no effect on fees.
+- **Order code**: every order gets a random six-digit code, unique within its round. It shows after ordering, on the change page and in the confirmation mail. Entering it under "Har du en kod?" on the round page opens the order with the same rights as the change link, while the round is open. Five wrong tries from one address block that address for 15 minutes. Existing orders get codes when the server starts.
+- Web notifications can only be switched on in the order form and the change page (in the app); the confirm and reminder pages from mail say to turn it on in the app with the code.
+- A short text under the notification choice explains that fees go to running the notification services and paying for messages (only when a channel has a price).
+- Privacy page: the order code and the stored notification address are described.
+
 ## 2.16.3 – 2026-12-02
 - A test page for web push notifications, `/pushtest`, reached from a small link in `/admin` (so it can be opened inside the Home Screen app). It asks for permission, creates a notification address in the browser and sends one test notification. Nothing is stored on the server and orders are not touched. Only the push services of the big browsers are accepted as destinations, with a limit of 10 tests per 10 minutes per address.
 - The service worker now shows pushed notifications and opens the app when one is tapped. VAPID keys are created once and kept in the database.

@@ -439,6 +439,7 @@
         tgtSv: 'Mottagare: ett nummer, en grupp (group.…) eller {number} (personen anger sitt nummer)', tgtEn: 'Recipient: a number, a group (group.…) or {number} (the person gives their number)', tgtEx: 'group.ZmVZZ0Fz… eller {number}' },
       ntfy: { name: 'ntfy', addrSv: 'Adress till ämnet', addrEn: 'Topic address', addrEx: 'https://ntfy.sh/lunch', target: false },
       json: { name: 'JSON-webhook', addrSv: 'Webhook-adress', addrEn: 'Webhook address', addrEx: 'https://…', target: false },
+      webpush: { name: 'Webbnotis (push)', addrSv: '', addrEn: '', addrEx: '', target: false, noAddr: true },
       apprise: { name: 'Apprise', addrSv: 'Apprise-adress', addrEn: 'Apprise address', addrEx: 'http://apprise:8000/notify', target: true,
         tgtSv: 'Mål som Apprise-adress (tomt = adressen räcker; {number} = personen anger nummer)', tgtEn: 'Target as an Apprise URL (empty = address is enough; {number} = the person gives a number)', tgtEx: 'sms://…/{number}' }
     };
@@ -454,7 +455,7 @@
           <div class="row" style="margin-top:6px">
             <div style="max-width:200px"><label>${L('Typ', 'Type')}</label><select class="c-type">
               ${Object.keys(CH_TYPES).map((t) => `<option value="${t}" ${(c.type || 'apprise') === t ? 'selected' : ''}>${CH_TYPES[t].name}</option>`).join('')}</select></div>
-            <div style="flex:2"><label>${L(CH_TYPES[c.type || 'apprise'].addrSv, CH_TYPES[c.type || 'apprise'].addrEn)}</label><input type="text" class="c-address" value="${esc(c.address)}" placeholder="${CH_TYPES[c.type || 'apprise'].addrEx}" /></div>
+            ${CH_TYPES[c.type || 'apprise'].noAddr ? `<div style="flex:2" class="muted"><label>&nbsp;</label>${L('Skickas direkt till personens webbläsare. Mejlet går alltid ut också. Pris 0 kr går bra. Personen måste ha SamMat som app på telefonen.', 'Sent straight to the person\'s browser. The mail always goes out too. A price of 0 kr is fine. The person needs SamMat as an app on the phone.')}</div>` : `<div style="flex:2"><label>${L(CH_TYPES[c.type || 'apprise'].addrSv, CH_TYPES[c.type || 'apprise'].addrEn)}</label><input type="text" class="c-address" value="${esc(c.address)}" placeholder="${CH_TYPES[c.type || 'apprise'].addrEx}" /></div>`}
           </div>
           ${(c.type || 'apprise') === 'signal' ? `<div class="row" style="margin-top:6px"><div><label>${L('Avsändarnummer (registrerat i Signal)', 'Sender number (registered in Signal)')}</label><input type="text" class="c-sender" value="${esc(c.sender || '')}" placeholder="+46701234567" /></div></div>` : ''}
           ${CH_TYPES[c.type || 'apprise'].target ? `<div class="row" style="margin-top:6px"><div><label>${L(CH_TYPES[c.type || 'apprise'].tgtSv, CH_TYPES[c.type || 'apprise'].tgtEn)}</label><input type="text" class="c-target" value="${esc(c.target || '')}" placeholder="${CH_TYPES[c.type || 'apprise'].tgtEx}" /></div></div>` : ''}
@@ -464,7 +465,7 @@
           </div>
           <div class="row" style="margin-top:6px;align-items:center">
             <label class="check" style="margin:0;flex:0 0 auto;min-width:0"><input type="checkbox" class="c-active" ${c.active !== false ? 'checked' : ''} /><span>${L('Aktiv', 'Active')}</span></label>
-            <button type="button" class="secondary small" data-chan-test="${i}">${L('Testa', 'Test')}</button>
+            ${(c.type || 'apprise') === 'webpush' ? `<a href="/pushtest" class="muted">${L('Prova på testsidan', 'Try on the test page')}</a>` : `<button type="button" class="secondary small" data-chan-test="${i}">${L('Testa', 'Test')}</button>`}
             <button type="button" class="danger small" data-chan-del="${i}">✕</button>
           </div>
         </div>`).join('');
@@ -483,7 +484,7 @@
       const collect = () => [...document.querySelectorAll('#channels .hook')].map((d) => ({
         id: Number(d.dataset.id) || undefined, type: d.querySelector('.c-type').value, sender: d.querySelector('.c-sender') ? d.querySelector('.c-sender').value.trim() : '',
         name: d.querySelector('.c-name').value, nameEn: d.querySelector('.c-nameEn').value,
-        price: Number(d.querySelector('.c-price').value || 0), address: d.querySelector('.c-address').value.trim(), target: d.querySelector('.c-target') ? d.querySelector('.c-target').value.trim() : '',
+        price: Number(d.querySelector('.c-price').value || 0), address: d.querySelector('.c-address') ? d.querySelector('.c-address').value.trim() : '', target: d.querySelector('.c-target') ? d.querySelector('.c-target').value.trim() : '',
         hint: d.querySelector('.c-hint').value, hintEn: d.querySelector('.c-hintEn').value, active: d.querySelector('.c-active').checked
       }));
       document.getElementById('feeSave').onclick = act(async () => {

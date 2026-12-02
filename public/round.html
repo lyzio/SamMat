@@ -83,6 +83,18 @@
     }
 
     // Orders placed from this browser, with links to change them
+    function codeHtml() {
+      if (!round || !round.isOpen || editToken) return '';
+      return `<div class="mine" id="codeBox">${L('Har du en kod?', 'Have a code?')} <input id="codeIn" type="text" inputmode="numeric" maxlength="6" placeholder="000000" style="width:7.5em;display:inline-block;margin:0 6px" autocomplete="off" /><button type="button" class="secondary small" id="codeGo">${L('Öppna beställningen', 'Open my order')}</button> <span id="codeErr" class="error" style="display:none"></span></div>`;
+    }
+    function bindCode() {
+      const go = document.getElementById('codeGo'); if (!go) return;
+      go.onclick = async () => {
+        const e = document.getElementById('codeErr'); e.style.display = 'none';
+        try { const r = await api(`/api/rounds/${slug}/code`, 'POST', { code: document.getElementById('codeIn').value }); location.href = `/r/${slug}/andra/${encodeURIComponent(r.token)}`; }
+        catch (ex) { e.textContent = ex.message; e.style.display = 'inline'; }
+      };
+    }
     function mineHtml() {
       const list = myOrders.list(slug).filter((m) => m.token !== editToken);
       if (!list.length) return '';
@@ -226,7 +238,7 @@
             : `<p class="muted">${round.payMode === 'before' ? L('Du swishar direkt när du har beställt.', 'You pay with Swish right after ordering.')
               : L('Du betalar efter maten – du får ett mejl med belopp och Swish.', 'You pay after the food – you get an e-mail with the amount and Swish.')}</p>`}
         ${ed && !ed.verified && !ed.cancelled ? verifyBoxHtml(ed.email) : ''}
-        ${ed ? '' : mineHtml()}
+        ${ed ? (ed.code ? `<p class="muted" style="margin:0 0 10px">${L('Din kod', 'Your code')}: <strong style="font-size:1.1rem;letter-spacing:.1em">${esc(ed.code)}</strong></p>` : '') : codeHtml() + mineHtml()}
         <form id="f">
           <label for="name">${L('Ditt namn', 'Your name')}</label>
           <input id="name" type="text" required maxlength="40" autocomplete="given-name" value="${esc(ed ? ed.customerName : store.get('sammat_name'))}" />
@@ -279,6 +291,7 @@
       renderOptions([]);
       renderDrinks();
       if (ed) bindResend(editToken);
+      bindCode();
       document.getElementById('menu').addEventListener('change', () => renderOptions());
       document.getElementById('f').addEventListener('change', total);
       if (ed) applySelection(ed.selection);
@@ -440,12 +453,13 @@
     }
 
     // ---------- After ordering ----------
-    function editBoxHtml(token, closeAt) {
+    function editBoxHtml(token, closeAt, code) {
       const url = `${location.origin}/r/${slug}/andra/${token}`;
       return `<div class="editbox">${L('Vill du ändra eller avboka?', 'Want to change or cancel?')}
         ${closeAt ? L(`Det går fram till <strong>${esc(whenShort(closeAt))}</strong>.`, `You can until <strong>${esc(whenShort(closeAt))}</strong>.`) : L('Det går så länge beställningen är öppen.', 'You can while ordering is open.')}
         <div class="linkbox" style="margin-top:8px"><code>${esc(url)}</code><button type="button" class="secondary small" data-copy-edit="${esc(url)}">${L('Kopiera', 'Copy')}</button></div>
-        <p class="muted" style="margin:6px 0 0;font-size:.82rem">${L('Den här webbläsaren kommer ihåg länken på beställningssidan.', 'This browser remembers the link on the order page.')}</p></div>`;
+        <p class="muted" style="margin:6px 0 0;font-size:.82rem">${L('Den här webbläsaren kommer ihåg länken på beställningssidan.', 'This browser remembers the link on the order page.')}</p>
+        ${code ? `<p style="margin:10px 0 0">${L('Din kod', 'Your code')}: <strong style="font-size:1.2rem;letter-spacing:.1em">${esc(code)}</strong><br><span class="muted" style="font-size:.82rem">${L('Skriv in koden på rundans sida, till exempel i appen på telefonen, för att ändra eller slå på notiser där. Den gäller tills beställningen stängs.', 'Enter the code on the round page, for example in the app on your phone, to change your order or turn on notifications there. It works until ordering closes.')}</span></p>` : ''}</div>`;
     }
     function bindDone() {
       const c = appEl.querySelector('[data-copy-edit]');
@@ -479,7 +493,7 @@
         ${o.verifySent ? '' : `<div class="error">${L('Mejlet gick inte att skicka. Prova "Skicka igen" om en minut.', 'The mail could not be sent. Try "Send again" in a minute.')}</div>`}
         ${verifyBoxHtml(o.email)}
         ${o.payMode === 'before' ? `<p>${L('Du får Swish-uppgifterna när du har bekräftat.', 'You get the Swish details once you have confirmed.')}</p>` : ''}
-        ${editBoxHtml(o.editToken, o.closeAt)}
+        ${editBoxHtml(o.editToken, o.closeAt, o.code)}
         <button class="secondary full" id="again">${L('Lägg en beställning till', 'Place another order')}</button>
         <div id="install"></div>`;
       bindDone();
@@ -500,7 +514,7 @@
           `You get a reminder ${esc(whenShort(o.reminderAt))}${o.confirm ? ' where you confirm or cancel' : ''}.`)}</p>` : ''}
         <p>${L(`Betala inte nu. Du får ett mejl till <strong>${esc(o.email)}</strong> när maten är här${o.foodEta ? ` (ca ${esc(o.foodEta)})` : ''}, och ett med exakt belopp och Swish efteråt.`,
           `Don't pay now. You get an e-mail at <strong>${esc(o.email)}</strong> when the food is here${o.foodEta ? ` (approx. ${esc(o.foodEta)})` : ''}, and one with the exact amount and Swish afterwards.`)}</p>
-        ${editBoxHtml(o.editToken, o.closeAt)}
+        ${editBoxHtml(o.editToken, o.closeAt, o.code)}
         <button class="secondary full" id="again">${L('Lägg en beställning till', 'Place another order')}</button>
         <div id="install"></div>`;
       bindDone();
@@ -512,7 +526,7 @@
         <h1>${L('Ändringen är sparad', 'Changes saved')} ✓</h1>
         <div class="box"><div>${o.nr ? `<strong>#${o.nr}</strong> ` : ''}${esc(o.text)}</div><div class="amount">${L('ca', 'approx.')} ${o.totalPrice} kr</div></div>
         ${!o.verified && !o.cancelled ? verifyBoxHtml(o.email) : ''}
-        ${editBoxHtml(editToken, o.closeAt)}
+        ${editBoxHtml(editToken, o.closeAt, o.code)}
         <button class="secondary full" id="again">${L('Till beställningssidan', 'To the order page')}</button>
         <div id="install"></div>`;
       bindDone();
@@ -538,7 +552,7 @@
           <a class="swish" href="${esc(p.swishAppUrl)}">${L('Öppna Swish', 'Open Swish')}</a>
           ${isMobile ? `<details class="muted" style="margin-top:12px"><summary>${L('Visa QR-kod', 'Show QR code')}</summary><div class="qr">${p.qrSvg}</div></details>` : ''}` : ''}
         ${o.mailConfigured ? `<p class="muted" style="margin-top:14px">${L(`Betalinfon är också mejlad till ${esc(o.email)}.`, `The payment info is also sent to ${esc(o.email)}.`)}</p>` : ''}
-        ${editBoxHtml(o.editToken, o.closeAt)}
+        ${editBoxHtml(o.editToken, o.closeAt, o.code)}
         <button class="secondary full" id="again">${L('Lägg en beställning till', 'Place another order')}</button>
         <div id="install"></div>`;
       bindDone();

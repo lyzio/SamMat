@@ -37,7 +37,7 @@
           <div style="margin-top:8px">${esc(o.customerName)} · ${state}</div>
         </div>
         ${msg ? `<p style="margin-top:16px;font-size:1.05rem">${msg}</p>` : ''}
-        ${o.canChange && o.notify.channels.length ? `<div id="notifyBox" style="margin-top:16px">${notifyHtml(o.notify.channels, o.notify)}<button type="button" class="secondary" id="saveNotify" style="margin-top:8px">${L('Spara aviseringsval', 'Save notification choice')}</button></div>` : ''}
+        ${o.canChange && o.notify.channels.length ? `<div id="notifyBox" style="margin-top:16px">${notifyHtml(o.notify.channels, o.notify, { noPush: true })}<button type="button" class="secondary" id="saveNotify" style="margin-top:8px">${L('Spara aviseringsval', 'Save notification choice')}</button></div>` : ''}
         ${o.canChange ? `
           <div class="row" style="margin-top:16px">
             <button class="go" data-a="yes" style="flex:1;padding:14px;font-size:1rem;${wanted === 'ja' && !o.confirmed ? 'box-shadow:0 0 0 3px var(--yellow)' : ''}" ${o.confirmed ? 'disabled' : ''}>✓ ${L('Jag vill ha maten', 'I want the food')}</button>

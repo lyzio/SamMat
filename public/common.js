@@ -238,21 +238,32 @@ const myOrders = {
 
 // ---------- Notification choice (v2.15.0): "how do you want to know when the food is here?" ----------
 // notifyHtml: radios for mail (free, default) + the admin's channels; a number field for channels that need one.
-function notifyHtml(channels, choice) {
+// 2.17.0: a "web notification" channel (push) needs the app on the Home Screen and a button; opts.noPush = pages that open from a mail
+// (the notification address belongs to the browser or app where it was made, so it is not switched on there).
+function notifyHtml(channels, choice, opts = {}) {
   if (!channels || !channels.length) return '';
   const cur = (choice && choice.channelId) || '';
   const nm = (c) => L(c.name, c.nameEn || c.name);
-  const row = (value, label, price, hint, number) => `<label class="opt-row" style="flex-wrap:wrap">
-      <span><input type="radio" name="notify" value="${value}" ${String(cur) === String(value) ? 'checked' : ''} /> ${esc(label)}</span>
+  const row = (value, label, price, hint, number, push) => `<label class="opt-row" style="flex-wrap:wrap">
+      <span><input type="radio" name="notify" value="${value}" ${push ? 'data-push="1"' : ''} ${push && opts.noPush ? 'data-nopush="1"' : ''}
+        ${push && opts.noPush && String(cur) !== String(value) ? 'disabled' : ''} ${String(cur) === String(value) ? 'checked' : ''} /> ${esc(label)}</span>
       <span class="price">${price}</span>
       ${hint ? `<span class="muted" style="flex-basis:100%;font-size:.82rem;margin-left:24px">${esc(hint)}</span>` : ''}
       ${number ? `<input type="tel" class="notify-number" data-for="${value}" inputmode="tel" autocomplete="tel" maxlength="20" placeholder="${L('Telefonnummer', 'Phone number')}"
         value="${String(cur) === String(value) ? esc(choice.number || '') : ''}" style="flex-basis:100%;margin:6px 0 0 24px;max-width:240px" />` : ''}
     </label>`;
+  const pushBox = (c) => `<div class="push-box muted" data-for="${c.id}" ${opts.noPush ? 'data-nopush="1"' : ''} style="margin:-2px 0 8px 24px;font-size:.82rem">
+      ${L('Vid val av webbnotis behöver du först spara SamMat på telefonen som en app.', 'To use web notifications you first need to save SamMat to your phone as an app.')} <a href="/guide/app">${L('Guide', 'Guide')}</a>
+      <div class="push-status" style="margin-top:4px"></div>
+      ${opts.noPush ? `<div style="margin-top:4px">${L('Slå på notiser i appen med din kod.', 'Turn on notifications in the app with your code.')}</div>`
+        : `<button type="button" class="secondary small push-enable" style="margin-top:4px">${L('Slå på notiser i den här webbläsaren', 'Turn on notifications in this browser')}</button>`}
+    </div>`;
+  const paid = channels.some((c) => c.price > 0);
   return `<div class="notify-box"><label>${L('Hur vill du få veta när maten är här?', 'How do you want to know when the food is here?')}</label>
+    ${paid ? `<p class="muted" style="font-size:.8rem;margin:2px 0 6px">${L('Eventuella avgifter för aviseringar går till drift och underhåll av aviseringstjänsterna och till betalning av meddelanden som skickas.', 'Any notification fees go towards running and maintaining the notification services and paying for the messages sent.')}</p>` : ''}
     <div class="opt-list">
-      ${row('', L('Mejl', 'E-mail'), L('gratis', 'free'), '', false)}
-      ${channels.map((c) => row(c.id, nm(c), c.price > 0 ? `${c.price} kr` : L('gratis', 'free'), L(c.hint, c.hintEn || c.hint), c.needsNumber)).join('')}
+      ${row('', L('Mejl', 'E-mail'), L('gratis', 'free'), '', false, false)}
+      ${channels.map((c) => row(c.id, nm(c), c.price > 0 ? `${c.price} kr` : L('gratis', 'free'), L(c.hint, c.hintEn || c.hint), c.needsNumber, c.push) + (c.push ? pushBox(c) : '')).join('')}
     </div>
     ${choice && choice.failed ? `<p class="muted" style="font-size:.82rem">${L('Förra försöket gick inte att skicka – du fick mejl i stället.', 'The last attempt could not be sent – you got an e-mail instead.')}</p>` : ''}</div>`;
 }
@@ -260,5 +271,51 @@ function notifyRead(root = document) {
   const r = root.querySelector('input[name="notify"]:checked');
   const id = r && r.value ? Number(r.value) : null;
   const num = id ? root.querySelector(`.notify-number[data-for="${id}"]`) : null;
-  return { notifyChannel: id, notifyNumber: num ? num.value.trim() : '' };
+  const isPush = r && r.dataset.push && !r.dataset.nopush;
+  return { notifyChannel: id, notifyNumber: num ? num.value.trim() : '', notifyPush: isPush ? (window.__pushSub || null) : null };
 }
+// ---------- Web push (2.17.0) ----------
+window.__pushSub = null;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushStandalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const pushB64 = (s) => { const p = '='.repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
+async function pushRefresh() {
+  const boxes = [...document.querySelectorAll('.push-box:not([data-nopush])')];
+  if (!boxes.length) return;
+  let text = '', on = false;
+  if (!pushSupported()) text = /iPhone|iPad/.test(navigator.userAgent) && !pushStandalone()
+    ? L('På iPhone: lägg SamMat på hemskärmen (Dela → Lägg till på hemskärmen) och öppna därifrån.', 'On iPhone: add SamMat to the Home Screen (Share → Add to Home Screen) and open it from there.')
+    : L('Den här webbläsaren stödjer inte webbnotiser.', 'This browser does not support web notifications.');
+  else if (Notification.permission === 'denied') text = L('Notiser är blockerade för SamMat i webbläsaren eller telefonens inställningar.', 'Notifications are blocked for SamMat in the browser or the phone settings.');
+  else {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub && Notification.permission === 'granted') { window.__pushSub = sub.toJSON(); on = true; text = L('Notiser är på i den här webbläsaren ✓', 'Notifications are on in this browser ✓'); }
+    } catch { /* ignore */ }
+  }
+  boxes.forEach((b) => {
+    b.querySelector('.push-status').textContent = text;
+    const btn = b.querySelector('.push-enable');
+    if (btn) btn.hidden = on || !pushSupported() || Notification.permission === 'denied';
+  });
+}
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest && e.target.closest('.push-enable');
+  if (!btn) return;
+  btn.disabled = true;
+  const st = btn.closest('.push-box').querySelector('.push-status');
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { st.textContent = L('Du tillät inte notiser.', 'You did not allow notifications.'); return; }
+    const { publicKey } = await (await fetch('/api/pushtest/key')).json();
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64(publicKey) });
+    window.__pushSub = sub.toJSON();
+    const radio = btn.closest('.push-box').previousElementSibling && btn.closest('.push-box').previousElementSibling.querySelector('input[name="notify"]');
+    if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); }
+  } catch (ex) { st.textContent = L('Det gick inte att slå på notiser: ', 'Could not turn on notifications: ') + (ex && ex.message || ex); }
+  finally { btn.disabled = false; pushRefresh(); }
+});
+new MutationObserver((muts) => { if (muts.some((m) => [...m.addedNodes].some((n) => n.nodeType === 1 && (n.matches('.push-box') || n.querySelector('.push-box'))))) pushRefresh(); })
+  .observe(document.documentElement, { childList: true, subtree: true });

@@ -232,8 +232,14 @@ db.exec(`CREATE TABLE IF NOT EXISTS place_sizes (
 addCols('favorites', [['size', "TEXT NOT NULL DEFAULT ''"]]);
 
 // v2.15.0: notification channels. Order keeps the choice (channel id, number, locked price) and whether sending failed.
-addCols('orders', [['notify_channel', 'INTEGER'], ['notify_number', 'TEXT'], ['notify_price', 'INTEGER NOT NULL DEFAULT 0'], ['notify_failed_at', 'TEXT']]);
+addCols('orders', [['notify_channel', 'INTEGER'], ['notify_number', 'TEXT'], ['notify_price', 'INTEGER NOT NULL DEFAULT 0'], ['notify_failed_at', 'TEXT'], ['notify_push', 'TEXT'], ['code', 'TEXT']]);
 addCols('rounds', [['free_notify', 'INTEGER NOT NULL DEFAULT 0'], ['fee_mail_at', 'TEXT'], ['fee_auto_at', 'TEXT']]);
+// v2.17.0: a six-digit code per order, unique within its round. Lets a person open their order on another device.
+function newCode(roundId) {
+  const used = new Set(db.prepare('SELECT code FROM orders WHERE round_id = ? AND code IS NOT NULL').all(roundId).map((x) => x.code));
+  for (;;) { const c = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); if (!used.has(c)) return c; }
+}
+for (const x of db.prepare('SELECT id, round_id FROM orders WHERE code IS NULL').all()) db.prepare('UPDATE orders SET code = ? WHERE id = ?').run(newCode(x.round_id), x.id);
 
 const splitDomains = (s) => String(s || '').split(',').map((d) => d.trim()).filter(Boolean);
 const listCompanies = () => db.prepare('SELECT id, name, domains FROM companies ORDER BY name COLLATE NOCASE').all()
@@ -275,7 +281,7 @@ const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;
 // Admin-defined channels sent through an Apprise API. Mail is always there, free, and the default (it is not in this list).
 const MAX_CHANNELS = 5;
 // Types (2.15.1): apprise (as in 2.15.0, the default for older channels), signal (direct to signal-cli-rest-api), ntfy, json
-const CHANNEL_TYPES = ['signal', 'ntfy', 'json', 'apprise'];
+const CHANNEL_TYPES = ['signal', 'ntfy', 'json', 'apprise', 'webpush']; // webpush (2.17.0): browser notification, always in addition to the mail
 const getChannels = () => { try { return JSON.parse(getSetting('channels', '[]')).map((c) => ({ ...c, type: CHANNEL_TYPES.includes(c.type) ? c.type : 'apprise' })); } catch { return []; } };
 const channelById = (id) => getChannels().find((c) => c.id === id);
 const needsNumber = (c) => ['apprise', 'signal'].includes(c.type) && String(c.target || '').includes('{number}');
@@ -287,22 +293,38 @@ function normNumber(v) {
 }
 const channelsFor = (r) => getChannels().filter((c) => c.active).map((c) => ({
   id: c.id, name: c.name, nameEn: c.nameEn || '', hint: c.hint || '', hintEn: c.hintEn || '',
-  price: r.free_notify ? 0 : c.price, needsNumber: needsNumber(c)
+  price: r.free_notify ? 0 : c.price, needsNumber: needsNumber(c), push: c.type === 'webpush'
 }));
 // The orderer's choice from the request. { channel: null } = mail. Price is locked when the choice is made.
-function notifyChoice(b, r, req) {
+// A browser push subscription from the client, checked and cut down to what we need; null if it is not acceptable
+function pushSubOk(sub) {
+  try {
+    const u = new URL(sub.endpoint);
+    if (u.protocol !== 'https:' || !PUSH_HOSTS.some((re) => re.test(u.hostname))) return null;
+    if (!sub.keys || !sub.keys.p256dh || !sub.keys.auth) return null;
+    const out = { endpoint: String(sub.endpoint), keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) } };
+    return JSON.stringify(out).length < 1500 ? out : null;
+  } catch { return null; }
+}
+function notifyChoice(b, r, req, old) {
   const id = toInt(b.notifyChannel);
-  if (!id || b.notifyChannel === null || b.notifyChannel === '') return { channel: null, number: null, price: 0 };
+  if (!id || b.notifyChannel === null || b.notifyChannel === '') return { channel: null, number: null, price: 0, push: null };
   const c = getChannels().find((x) => x.id === id && x.active);
   if (!c) return { error: T(req, 'Aviseringssättet finns inte längre – välj om.', 'That notification option is no longer available – please choose again.') };
+  if (c.type === 'webpush') {
+    const sub = pushSubOk(b.notifyPush);
+    if (sub) return { channel: c.id, number: null, price: c.price, push: JSON.stringify(sub) };
+    if (old && old.notify_push && old.notify_channel === c.id) return { channel: c.id, number: null, price: c.price, push: old.notify_push }; // keep what is already switched on
+    return { error: T(req, 'Slå på notiser i appen först (SamMat måste ligga på hemskärmen), eller välj mejl.', 'Turn on notifications in the app first (SamMat must be on the Home Screen), or choose e-mail.') };
+  }
   let number = null;
   if (needsNumber(c)) {
     number = normNumber(b.notifyNumber);
     if (!number) return { error: T(req, 'Ange ett giltigt telefonnummer (t.ex. 070-123 45 67).', 'Enter a valid phone number (e.g. 070-123 45 67).') };
   }
-  return { channel: c.id, number, price: c.price };
+  return { channel: c.id, number, price: c.price, push: null };
 }
-const notifyView = (o, r) => ({ channels: channelsFor(r), channelId: o.notify_channel || null, number: o.notify_number || '', failed: Boolean(o.notify_failed_at) });
+const notifyView = (o, r) => ({ channels: channelsFor(r), channelId: o.notify_channel || null, number: o.notify_number || '', failed: Boolean(o.notify_failed_at), hasPush: Boolean(o.notify_push) });
 
 // ---------- Money ----------
 // Shared cost (e.g. delivery) split equally over active orders in whole kronor; the first orders take the remainder.
@@ -818,6 +840,7 @@ app.get('/svar/:token', page('svar.html'));
 app.get('/bekrafta/:token', page('bekrafta.html'));
 app.get('/integritet', page('integritet.html'));
 app.get('/pushtest', page('pushtest.html'));
+app.get('/guide/app', page('guide-app.html'));
 app.get('/photos/:file', (req, res) => {
   if (!PHOTO_FILE.test(req.params.file)) return res.status(404).end();
   res.set({ 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" });
@@ -971,7 +994,7 @@ function orderRateOk(req) {
 }
 
 // Validates an order body against the round's menu. Returns { error } or the order fields.
-function buildOrder(req, r) {
+function buildOrder(req, r, old) {
   const { menu, drinks, addons: allAddons, removals: allRemovals, sizes: allSizes } = menuFor(r.place_id);
   const b = req.body;
   const customerName = clean(b.customerName, 40);
@@ -1003,7 +1026,7 @@ function buildOrder(req, r) {
     const qty = Math.max(0, Math.min(10, toInt(e.qty) || 0));
     if (d && qty) extras.push({ id: d.id, name: d.name, qty, price: d.price });
   }
-  const notify = notifyChoice(b, r, req);
+  const notify = notifyChoice(b, r, req, old);
   if (notify.error) return { error: notify.error };
   const totalPrice = item.price + (size ? size.price : 0) + addons.reduce((s2, a) => s2 + a.price, 0) + extras.reduce((s2, x) => s2 + x.price * x.qty, 0);
   return {
@@ -1086,10 +1109,10 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
     const now = new Date().toISOString();
     orderId = Number(db.prepare(`
       INSERT INTO orders (round_id, nr, customer_name, email, item_name, base_price, addons_text, removals_text, extras_text, extras,
-                          selection, lang, total_price, pay_token, confirmed_at, created_at, verified_at, verify_token, size_text, notify_channel, notify_number, notify_price)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                          selection, lang, total_price, pay_token, confirmed_at, created_at, verified_at, verify_token, size_text, notify_channel, notify_number, notify_price, notify_push, code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(r.id, nr, o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson,
-      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? now : null, now, VERIFY ? null : now, VERIFY ? newToken() : null, o.sizeText, o.notify.channel, o.notify.number, o.notify.price).lastInsertRowid);
+      o.selection, langOf(req), o.totalPrice, payToken, r.reminder_sent_at ? now : null, now, VERIFY ? null : now, VERIFY ? newToken() : null, o.sizeText, o.notify.channel, o.notify.number, o.notify.price, o.notify.push, newCode(r.id)).lastInsertRowid);
   })();
   saveFavorite(r, o, req.body.remember);
 
@@ -1105,7 +1128,7 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
   const title = roundTitle(locRound(r, lang, flags));
   res.status(201).json({
     ...autoFlag(flags),
-    nr: null, editToken: payToken, closeAt: r.close_at, needsVerify: VERIFY, verifySent,
+    nr: null, editToken: payToken, code: db.prepare('SELECT code FROM orders WHERE id = ?').get(orderId).code, closeAt: r.close_at, needsVerify: VERIFY, verifySent,
     payMode: r.pay_mode, payToken: r.pay_mode === 'before' && !VERIFY ? payToken : undefined, mailConfigured,
     customerName: o.customerName, email: o.email, title, foodEta: r.food_eta, eventDate: r.event_date,
     isToday: r.event_date === todayStr(), reminderAt: r.reminder_sent_at ? null : r.reminder_at, confirm: Boolean(r.confirm),
@@ -1122,7 +1145,7 @@ function ownOrderView(o, r, lang) {
     ...autoFlag(flags),
     nr: o.num, cancelled: Boolean(o.cancelled_at), verified: Boolean(o.verified_at), canEdit: Boolean(r.is_open), closeAt: r.close_at, slug: r.slug,
     customerName: o.customer_name, email: o.email, text: orderTextFull(shown), totalPrice: o.total_price,
-    selection: o.selection ? JSON.parse(o.selection) : null, creatorName: r.creator_name, photo: photoSrc(o.photo), notify: notifyView(o, r)
+    selection: o.selection ? JSON.parse(o.selection) : null, creatorName: r.creator_name, photo: photoSrc(o.photo), notify: notifyView(o, r), code: o.code
   };
 }
 app.get('/api/order/:token', (req, res) => {
@@ -1136,16 +1159,16 @@ app.put('/api/order/:token', async (req, res) => {
   const r = old && getRoundById(old.round_id);
   if (!old || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte.', 'Order not found.') });
   if (!r.is_open) return res.status(400).json({ error: T(req, `Beställningen är stängd – kontakta ${r.creator_name}.`, `Ordering is closed – contact ${r.creator_name}.`) });
-  const o = buildOrder(req, r);
+  const o = buildOrder(req, r, old);
   if (o.error) return res.status(400).json({ error: o.error });
   if (old.cancelled_at && r.max_orders && countActive(r.id) >= r.max_orders) {
     return res.status(400).json({ error: T(req, `Rundan är full (${r.max_orders} beställningar).`, `The round is full (${r.max_orders} orders).`), full: true });
   }
   db.prepare(`
     UPDATE orders SET customer_name = ?, email = ?, item_name = ?, base_price = ?, addons_text = ?, removals_text = ?, extras_text = ?,
-      extras = ?, selection = ?, total_price = ?, final_price = NULL, cancelled_at = NULL, lang = ?, updated_at = ?, size_text = ?, notify_channel = ?, notify_number = ?, notify_price = ?, notify_failed_at = NULL WHERE id = ?
+      extras = ?, selection = ?, total_price = ?, final_price = NULL, cancelled_at = NULL, lang = ?, updated_at = ?, size_text = ?, notify_channel = ?, notify_number = ?, notify_price = ?, notify_push = ?, notify_failed_at = NULL WHERE id = ?
   `).run(o.customerName, o.email, o.item.name, o.item.price, o.addonsText, o.removalsText, o.extrasText, o.extrasJson, o.selection,
-    o.totalPrice, langOf(req), new Date().toISOString(), o.sizeText, o.notify.channel, o.notify.number, o.notify.price, old.id);
+    o.totalPrice, langOf(req), new Date().toISOString(), o.sizeText, o.notify.channel, o.notify.number, o.notify.price, o.notify.push, old.id);
   saveFavorite(r, o, req.body.remember);
   // A new address has to be confirmed again; other changes keep the status
   let verifySent;
@@ -1154,6 +1177,23 @@ app.put('/api/order/:token', async (req, res) => {
     verifySent = orderRateOk(req) ? await sendVerify(old.id) : false;
   }
   res.json({ ...ownOrderView(orderByToken(req.params.token), r, langOf(req)), verifySent });
+});
+// 2.17.0: the six-digit order code opens the order's edit page (same rights as the edit link) while the round is open.
+// Five wrong codes in a row from one address block further tries from it for 15 minutes.
+const codeFails = new Map();
+app.post('/api/rounds/:slug/code', (req, res) => {
+  const f = codeFails.get(req.ip);
+  if (f && f.until > Date.now()) return res.status(429).json({ error: T(req, 'För många felaktiga koder. Försök igen om en stund.', 'Too many wrong codes. Try again in a while.') });
+  const r = getRoundBySlug(req.params.slug);
+  const code = String(req.body.code || '').replace(/\D/g, '');
+  const o = r && r.is_open && code.length === 6 ? db.prepare('SELECT pay_token, code FROM orders WHERE round_id = ? AND code = ?').get(r.id, code) : null;
+  if (!o) {
+    const n = (f && (f.until === 0 || f.until > Date.now()) ? f.n : 0) + 1; // a finished lock starts counting again
+    codeFails.set(req.ip, { n, until: n >= 5 ? Date.now() + 15 * 60000 : 0 });
+    return res.status(400).json({ error: T(req, 'Koden stämmer inte, eller beställningen är stängd.', 'The code is wrong, or ordering is closed.') });
+  }
+  codeFails.delete(req.ip);
+  res.json({ ok: true, token: o.pay_token });
 });
 app.post('/api/order/:token/resend', async (req, res) => {
   const o = orderByToken(req.params.token);
@@ -1301,9 +1341,9 @@ function answerView(order, round, lang) {
 // Change only the notification choice (from the confirm page and the reminder page), while ordering is open
 function setNotify(o, r, req, res, viewOf) {
   if (!r.is_open) return res.status(400).json({ error: T(req, `Beställningen är redan stängd – kontakta ${r.creator_name}.`, `Ordering is already closed – contact ${r.creator_name}.`) });
-  const n = notifyChoice(req.body, r, req);
+  const n = notifyChoice(req.body, r, req, o);
   if (n.error) return res.status(400).json({ error: n.error });
-  db.prepare('UPDATE orders SET notify_channel = ?, notify_number = ?, notify_price = ?, notify_failed_at = NULL WHERE id = ?').run(n.channel, n.number, n.price, o.id);
+  db.prepare('UPDATE orders SET notify_channel = ?, notify_number = ?, notify_price = ?, notify_push = ?, notify_failed_at = NULL WHERE id = ?').run(n.channel, n.number, n.price, n.push, o.id);
   res.json(viewOf(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id)));
 }
 app.patch('/api/answer/:token/notify', (req, res) => {
@@ -1694,6 +1734,7 @@ function verifyMail(order, round) {
     M(L, `Du har beställt mat från ${r.place_name}.`, `You have ordered food from ${r.place_name}.`), `${tag(o)}${orderTextFull(o)}`, '',
     info, M(L, `Bekräfta eller avbryt här: ${page}`, `Confirm or cancel here: ${page}`),
     ...(r.close_at ? [M(L, `Svara senast ${dayTimeL(r.close_at, L)}.`, `Answer by ${dayTimeL(r.close_at, L)}.`)] : []),
+    ...(order.code ? ['', M(L, `Din kod: ${order.code} (för att ändra beställningen eller slå på notiser på en annan enhet, så länge beställningen är öppen).`, `Your code: ${order.code} (to change your order or turn on notifications on another device while ordering is open).`)] : []),
     '', M(L, 'Har du inte beställt? Då kan du strunta i mejlet.', "Didn't order? Then just ignore this mail."), '', `/${r.creator_name}`
   ].join('\n');
   const html = mailLayout(`
@@ -1702,6 +1743,7 @@ function verifyMail(order, round) {
     ${orderBox(o)}
     <p style="margin:14px 0 10px">${info}${r.close_at ? ` ${M(L, 'Svara senast', 'Answer by')} <strong>${escHtml(dayTimeL(r.close_at, L))}</strong>.` : ''}</p>
     <div>${btn(page + '?a=ja', M(L, 'Bekräfta', 'Confirm'), '#05c46b')}${btn(page + '?a=nej', M(L, 'Avbryt', 'Cancel'), '#f53b57')}</div>
+    ${order.code ? `<p style="margin:12px 0 0;color:#5b6570;font-size:13px">${M(L, 'Din kod', 'Your code')}: <strong style="font-size:16px;letter-spacing:2px;color:#1d2530">${escHtml(order.code)}</strong><br>${M(L, 'Använd den för att ändra beställningen eller slå på notiser på en annan enhet, så länge beställningen är öppen.', 'Use it to change your order or turn on notifications on another device while ordering is open.')}</p>` : ''}
     <p style="margin:10px 0 0;color:#5b6570;font-size:13px">${M(L, 'Har du inte beställt? Då kan du strunta i mejlet.', "Didn't order? Then just ignore this mail.")}</p>
     <p style="margin:14px 0 0">/${escHtml(r.creator_name)}</p>`, L);
   return { subject, text, html, priority: 'high' };
@@ -1732,6 +1774,7 @@ async function payMail(order, round, extra, isReminder = false) {
   const o = locOrder(order, round.place_id, L);
   const r = locRound(round, L);
   const mo = money(o, sharesFor(r.id));
+  pushPay(order, round, mo.outstanding);
   const sw = swishFor(o, r, mo.outstanding);
   const payLink = `${PUBLIC_URL}/pay/${o.pay_token}`;
   const changed = o.final_price != null && o.final_price !== o.total_price;
@@ -1843,11 +1886,38 @@ async function sendViaChannel(c, o, r, extra) {
     throw new Error(`HTTP ${res.status}${why ? ': ' + why : ''}`);
   }
 }
+// 2.17.0: a web notification to the browser that switched it on. A dead address (404/410) or any refusal counts as a failure.
+async function pushTo(o, title, body, url) {
+  const sub = JSON.parse(o.notify_push);
+  await webpush.sendNotification(sub, JSON.stringify({ title, body, url }), { TTL: 3600, timeout: 8000 });
+}
+// Payment: a notification that opens the payment page. Best effort; a failure does not change any fee.
+function pushPay(order, round, outstanding) {
+  const c = order.notify_channel ? channelById(order.notify_channel) : null;
+  if (!c || c.type !== 'webpush' || !c.active || !order.notify_push || order.notify_failed_at || !outstanding) return;
+  const L = order.lang === 'en' ? 'en' : 'sv';
+  pushTo(order, 'SamMat', M(L, `Dags att betala ${outstanding} kr till ${round.creator_name}`, `Time to pay ${outstanding} kr to ${round.creator_name}`), `/pay/${order.pay_token}`)
+    .catch((e) => console.error(`Betalnotis #${order.nr}:`, e.statusCode || '', e.message));
+}
 async function sendChannels(r, orders, both) {
-  const rest = []; let viaChannel = 0; let fellBack = 0;
+  const rest = []; let viaChannel = 0; let fellBack = 0; let pushed = 0;
   for (const o of orders) {
     const c = o.notify_channel ? channelById(o.notify_channel) : null;
     if (!o.notify_channel) { rest.push(o); continue; }
+    if (c && c.type === 'webpush') { // in addition to the mail, never instead of it
+      rest.push(o);
+      try {
+        if (!c.active || !o.notify_push) throw new Error('kanalen är avstängd');
+        const L = o.lang === 'en' ? 'en' : 'sv';
+        await pushTo(o, 'SamMat', `🍽️ ${M(L, `Maten från ${r.place_name} är här!`, `The food from ${r.place_name} is here!`)} ${M(L, 'Din beställning', 'Your order')}: ${tag(o)}${orderTextFull(o)}`, `/r/${r.slug}`);
+        pushed += 1;
+      } catch (e) {
+        console.error(`Webbnotis till ${o.num ? '#' + o.num : o.customer_name} misslyckades:`, e.statusCode || '', e.message);
+        db.prepare('UPDATE orders SET notify_failed_at = ? WHERE id = ?').run(new Date().toISOString(), o.id);
+        fellBack += 1;
+      }
+      continue;
+    }
     try {
       if (!c || !c.active || (needsNumber(c) && !o.notify_number)) throw new Error('kanalen är avstängd');
       await sendViaChannel(c, o, r, both ? both[o.lang === 'en' ? 'en' : 'sv'] : '');
@@ -1860,7 +1930,7 @@ async function sendChannels(r, orders, both) {
       fellBack += 1;
     }
   }
-  return { rest, viaChannel, fellBack };
+  return { rest, viaChannel, fellBack, pushed };
 }
 
 async function sendBatch(orders, build, stampCol) {
@@ -1895,7 +1965,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
     sendingRounds.add(r.id);
     try {
       const ch = await sendChannels(r, ordersOf(r.id).filter((o) => o.notify_channel), await tr.once(extra));
-      return res.json({ sent: ch.viaChannel, failed: 0, viaChannel: ch.viaChannel, fellBack: ch.fellBack, webhookOnly: !ch.viaChannel });
+      return res.json({ sent: ch.viaChannel + ch.pushed, failed: 0, viaChannel: ch.viaChannel, pushed: ch.pushed, fellBack: ch.fellBack, webhookOnly: !ch.viaChannel && !ch.pushed });
     } finally { sendingRounds.delete(r.id); }
   }
   if (!mailGuard(req, res)) return;
@@ -1906,7 +1976,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
     const ch = await sendChannels(r, ordersOf(r.id), both);
     const out = await sendBatch(ch.rest, (o) => foodMail(o, r, both), 'food_mail_at');
     await autoFeeMail(r.id);
-    res.json({ ...out, sent: out.sent + ch.viaChannel, viaChannel: ch.viaChannel, fellBack: ch.fellBack });
+    res.json({ ...out, sent: out.sent + ch.viaChannel, viaChannel: ch.viaChannel, pushed: ch.pushed, fellBack: ch.fellBack });
   } finally { sendingRounds.delete(r.id); }
 });
 
@@ -2411,7 +2481,7 @@ app.put('/api/admin/channels', requireAdmin, (req, res) => {
     const name = clean(c.name, 40), address = cleanChannelAddress(type, clean(c.address, 1000)), sender = clean(c.sender, 20);
     const target = ['apprise', 'signal'].includes(type) ? clean(c.target, 1000) : '';
     if (!name) return res.status(400).json({ error: 'Ange ett namn på aviseringssättet.' });
-    if (!/^https?:\/\/\S+$/.test(address)) return res.status(400).json({ error: `Ogiltig adress (måste börja med http:// eller https://): ${address.slice(0, 50)}` });
+    if (type !== 'webpush' && !/^https?:\/\/\S+$/.test(address)) return res.status(400).json({ error: `Ogiltig adress (måste börja med http:// eller https://): ${address.slice(0, 50)}` });
     if (type === 'signal') {
       if (!/^\+?\d{6,15}$/.test(sender.replace(/[\s-]/g, ''))) return res.status(400).json({ error: `Ange avsändarnumret för Signal (t.ex. +46701234567): ${name}` });
       if (!target) return res.status(400).json({ error: `Ange mottagare för Signal (ett nummer, group.… eller {number}): ${name}` });
@@ -2428,6 +2498,7 @@ app.put('/api/admin/channels', requireAdmin, (req, res) => {
 app.post('/api/admin/channels/test', requireAdmin, async (req, res) => {
   const type = CHANNEL_TYPES.includes(req.body.type) ? req.body.type : 'apprise';
   const c = { type, address: cleanChannelAddress(type, clean(req.body.address, 1000)), target: ['apprise', 'signal'].includes(type) ? clean(req.body.target, 1000) : '', sender: clean(req.body.sender, 20).replace(/[\s-]/g, '') };
+  if (type === 'webpush') return res.status(400).json({ error: 'Webbnotiser provas på sidan /pushtest.' });
   if (!/^https?:\/\/\S+$/.test(c.address)) return res.status(400).json({ error: 'Ogiltig adress (måste börja med http:// eller https://).' });
   if (type === 'signal') { const tp = signalTargetProblem(c.target); if (tp) return res.status(400).json({ error: tp }); }
   let number = '';
