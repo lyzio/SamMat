@@ -1319,9 +1319,34 @@ app.post('/api/rounds/:slug/login', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/rounds/:slug/manage', requireRound, (req, res) => {
+// v2.16.0: the sum of the notification fees the organiser has collected and should forward to the admin (Swish number in settings)
+async function feeBoxFor(r) {
+  if (r.free_notify) return null;
+  const sh = sharesFor(r.id);
+  const by = new Map(); let total = 0;
+  for (const o of ordersOf(r.id)) {
+    const fee = money(o, sh).fee;
+    if (fee <= 0) continue;
+    const name = (channelById(o.notify_channel) || {}).name || '?';
+    const g = by.get(name) || { name, count: 0, fee: 0 };
+    g.count += 1; g.fee += fee; total += fee; by.set(name, g);
+  }
+  if (!total) return null;
+  const number = getSetting('fee_swish', '');
+  const box = { total, channels: [...by.values()], swishNumber: number || null };
+  if (number) {
+    const payee = swishDigits(number);
+    const message = swishMessage(`SamMat avisering - ${roundTitle(r)}`);
+    box.swishMessage = message;
+    box.swishAppUrl = 'swish://payment?data=' + encodeURIComponent(JSON.stringify({ version: 1, payee: { value: payee }, amount: { value: total }, message: { value: message, editable: false } }));
+    try { box.qrSvg = await QRCode.toString(`C${payee};${total};${message};0`, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }); } catch { box.qrSvg = ''; }
+  }
+  return box;
+}
+app.get('/api/rounds/:slug/manage', requireRound, async (req, res) => {
   res.json({
     mailConfigured,
+    feeBox: await feeBoxFor(req.round),
     round: manageRound(req.round),
     orders: (() => { const sh = sharesFor(req.round.id); return allOrdersOf(req.round.id).map((o) => ({ ...money(o, sh),
       order_number: o.num, ref: o.nr, size_text: o.size_text, notify_channel: (channelById(o.notify_channel) || {}).name || null, notify_failed: Boolean(o.notify_failed_at), customer_name: o.customer_name, email: o.email, item_name: o.item_name,
@@ -2018,6 +2043,7 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
   res.json({
     mailConfigured,
     channels: getChannels().map((c) => ({ id: c.id, name: c.name, price: c.price, active: c.active })),
+    feeSwish: getSetting('fee_swish', ''),
     locations: listLocations(),
     companies: listCompanies(),
     places: db.prepare('SELECT id, name, location_id, phone, address, url, note FROM places ORDER BY name COLLATE NOCASE').all(),
@@ -2326,6 +2352,13 @@ app.post('/api/admin/channels/test', requireAdmin, async (req, res) => {
     await sendViaChannel(c, { lang: 'sv', num: 1, item_name: 'Vesuvio', size_text: '', addons_text: '', removals_text: '', extras_text: '', notify_number: number }, fake, '');
     res.json({ ok: true });
   } catch (e) { res.status(502).json({ error: 'Misslyckades: ' + e.message }); }
+});
+// The admin's Swish number for forwarded notification fees (optional)
+app.put('/api/admin/fee-swish', requireAdmin, (req, res) => {
+  const n = cleanSwish(req.body.number || '');
+  if (n && swishDigits(n).length < 8) return res.status(400).json({ error: 'Ange ett giltigt Swish-nummer.' });
+  setSetting('fee_swish', n);
+  res.json({ ok: true, number: n });
 });
 // The owner marks a round as free: no notification fee there
 app.post('/api/admin/rounds/:id/free', requireAdmin, (req, res) => {

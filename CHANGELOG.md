@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.16.0 – 2026-12-02
+- Forwarding the notification fees: the admin enters a Swish number for the fees in `/admin`. The organiser's page shows a "Notification fees to forward" box (only when the round has fees and is not free): the total, a count per channel, and a Swish QR code and button to the admin's number. Orderers still pay one amount to the organiser. The total counts fees owed by live orders (paid or not); failed notifications carry no fee.
+- The round's "Free" box in `/admin` is now called "No fee" and explained: no notification fee is added, so the organiser has nothing to forward.
+
 ## 2.15.1 – 2026-12-02
 - A type per notification channel: **Signal (direct)** to a `bbernhard/signal-cli-rest-api` container (`POST /v2/send`; sender number, and a fixed recipient, a `group.<id>` or `{number}`), **ntfy** (direct), **JSON webhook** (direct) or **Apprise** (as before). Channels saved by 2.15.0 become Apprise automatically.
 - Phone-number channels (`{number}`) are possible for Signal and Apprise. The admin page shows only the fields each type needs. The Test button works for every type.

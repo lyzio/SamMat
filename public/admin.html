@@ -151,7 +151,7 @@
           <td><code>${esc(r.pin)}</code></td>
           <td style="font-size:.85rem">${esc(dayWord(r.eventDate))}<div class="muted" style="font-size:.75rem">${L('skapad', 'created')} ${new Date(r.createdAt).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })}</div></td>
           <td class="r" style="white-space:nowrap">
-            <label class="check" style="display:inline-flex;margin:0 8px 0 0;min-width:0;font-size:.8rem" title="${L('Ingen aviseringsavgift i den här rundan', 'No notification fee in this round')}"><input type="checkbox" data-free="${r.id}" ${r.freeNotify ? 'checked' : ''} /><span>${L('Gratis', 'Free')}</span></label>
+            <label class="check" style="display:inline-flex;margin:0 8px 0 0;min-width:0;font-size:.8rem" title="${L('Ingen aviseringsavgift läggs på i den här rundan, så arrangören har inget att föra vidare till admin.', 'No notification fee is added in this round, so the organiser has nothing to forward to the admin.')}"><input type="checkbox" data-free="${r.id}" ${r.freeNotify ? 'checked' : ''} /><span>${L('Utan avgift', 'No fee')}</span></label>
             <a href="/r/${esc(r.slug)}/admin" class="muted" style="margin-right:8px">${L('Hantera', 'Manage')}</a>
             <button class="danger small" data-end-round="${r.id}" data-title="${esc(r.title)}" data-count="${r.orderCount}">${L('Avsluta', 'End')}</button></td>
         </tr>`).join('');
@@ -469,8 +469,12 @@
       document.getElementById('channels').innerHTML = `
         <div class="card">
           <h2>${L('Aviseringssätt', 'Notification channels')}</h2>
-          <p class="muted" style="font-size:.85rem">${L('Mejl finns alltid och är gratis. Här lägger du till fler sätt att få "Maten är här" (högst', 'Mail is always there and free. Add more ways to get "Food is here" (at most')} ${chans.max}). ${L('Typen styr hur det skickas: direkt till Signal, ntfy eller en webhook, eller via Apprise (t.ex. för SMS). Avgiften läggs på personens belopp. Telefonnummer sparas bara på beställningen och raderas med den.', 'The type decides how it is sent: straight to Signal, ntfy or a webhook, or through Apprise (e.g. for SMS). The fee is added to the person\'s amount. Phone numbers are stored only on the order and deleted with it.')}</p>
+          <p class="muted" style="font-size:.85rem">${L('Mejl finns alltid och är gratis. Här lägger du till fler sätt att få "Maten är här" (högst', 'Mail is always there and free. Add more ways to get "Food is here" (at most')} ${chans.max}). ${L('Typen styr hur det skickas: direkt till Signal, ntfy eller en webhook, eller via Apprise (t.ex. för SMS). Avgiften läggs på personens belopp, och arrangören för summan vidare till dig. Telefonnummer sparas bara på beställningen och raderas med den.', 'The type decides how it is sent: straight to Signal, ntfy or a webhook, or through Apprise (e.g. for SMS). The fee is added to the person\'s amount, and the organiser forwards the sum to you. Phone numbers are stored only on the order and deleted with it.')}</p>
           ${rows || `<p class="muted">${L('Inga aviseringssätt – alla får mejl.', 'No channels – everyone gets mail.')}</p>`}
+          <div class="row" style="margin-top:10px;align-items:flex-end">
+            <div style="max-width:260px"><label for="feeSwish">${L('Ditt Swish-nummer för avgifterna', 'Your Swish number for the fees')}</label><input id="feeSwish" type="tel" value="${esc(data.feeSwish || '')}" placeholder="123 456 78 90" /></div>
+            <button type="button" class="secondary" id="feeSave">${L('Spara nummer', 'Save number')}</button></div>
+          <p class="muted" style="font-size:.82rem;margin:4px 0 0">${L('Arrangören swishar summan av avgifterna hit (QR visas på arrangörens sida). Rundor markerade "Utan avgift" lägger inte på någon avgift.', 'The organiser swishes the sum of the fees here (a QR is shown on the organiser\'s page). Rounds marked "No fee" add no fee.')}</p>
           <div class="row" style="margin-top:10px"><button type="button" class="secondary" id="chanAdd" ${chans.channels.length >= chans.max ? 'disabled' : ''}>+ ${L('Lägg till', 'Add')}</button>
             <button type="button" id="chanSave">${L('Spara', 'Save')}</button></div>
         </div>`;
@@ -480,6 +484,10 @@
         price: Number(d.querySelector('.c-price').value || 0), address: d.querySelector('.c-address').value.trim(), target: d.querySelector('.c-target') ? d.querySelector('.c-target').value.trim() : '',
         hint: d.querySelector('.c-hint').value, hintEn: d.querySelector('.c-hintEn').value, active: d.querySelector('.c-active').checked
       }));
+      document.getElementById('feeSave').onclick = act(async () => {
+        const r = await api('/api/admin/fee-swish', 'PUT', { number: document.getElementById('feeSwish').value.trim() });
+        data.feeSwish = r.number; alert(L('Sparat.', 'Saved.'));
+      });
       document.getElementById('chanAdd').onclick = () => { chans.channels = [...collect(), { type: 'signal', name: '', address: '', target: '', price: 0, active: true }]; renderChannels(); };
       document.querySelectorAll('.c-type').forEach((s) => { s.onchange = () => { chans.channels = collect(); renderChannels(); }; });
       document.getElementById('chanSave').onclick = act(async () => {

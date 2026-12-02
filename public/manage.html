@@ -87,6 +87,7 @@
       el.innerHTML = `
         <div id="head"></div>
         <div id="orders"></div>
+        <div id="feebox"></div>
         <div id="mail"></div>
         <div id="settings"></div>`;
       renderAll();
@@ -96,7 +97,7 @@
 
     function renderAll() {
       document.title = `SamMat – ${data.round.title}`;
-      renderHead(); renderOrders(); renderMail(); renderSettings();
+      renderHead(); renderOrders(); renderFeeBox(); renderMail(); renderSettings();
     }
 
     async function refresh(force) {
@@ -161,6 +162,21 @@
     }
 
     // ---------- Orders + payment ----------
+    // Notification fees collected with the amounts: forward the sum to whoever runs the site (v2.16.0)
+    function renderFeeBox() {
+      const f = data.feeBox, box = document.getElementById('feebox');
+      if (!f) { box.innerHTML = ''; return; }
+      box.innerHTML = `<div class="card"><h2>${L('Aviseringsavgifter att föra vidare', 'Notification fees to forward')}</h2>
+        <p class="muted" style="font-size:.88rem">${L('Avgifterna ligger redan i beloppen som folk swishar till dig. Skicka summan vidare till den som driver sidan.', 'The fees are already inside the amounts people pay you. Forward the sum to whoever runs the site.')}</p>
+        <table><tbody>${f.channels.map((c) => `<tr><td>${esc(c.name)} × ${c.count}</td><td class="r">${c.fee} kr</td></tr>`).join('')}
+          <tr><td><strong>${L('Summa', 'Total')}</strong></td><td class="r"><strong>${f.total} kr</strong></td></tr></tbody></table>
+        ${f.swishNumber ? `<div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:10px">
+            <div style="width:150px;background:#fff;padding:6px;border-radius:8px">${f.qrSvg || ''}</div>
+            <div><div>Swish <strong>${esc(f.swishNumber)}</strong></div><div class="muted" style="font-size:.85rem">${L('Meddelande', 'Message')}: ${esc(f.swishMessage)}</div>
+              <a class="cta" href="${esc(f.swishAppUrl)}" style="margin-top:8px;display:inline-block">${L('Öppna Swish', 'Open Swish')} · ${f.total} kr</a></div></div>`
+          : `<p class="muted" style="margin-top:10px">${L('Den som driver sidan har inte lagt in något Swish-nummer för avgifterna än.', 'Whoever runs the site has not entered a Swish number for the fees yet.')}</p>`}</div>`;
+    }
+
     function renderOrders() {
       const orders = active();
       const cancelled = data.orders.filter((o) => o.cancelled_at);

@@ -1,6 +1,6 @@
 {
   "name": "sammat",
-  "version": "2.15.1",
+  "version": "2.16.0",
   "private": true,
   "main": "server.js",
   "scripts": {
