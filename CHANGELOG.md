@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.16.2 – 2026-12-02
+- Clearer Signal setup: when a notification fails (and in the Test button) SamMat now shows what the service answered, e.g. "HTTP 400: Invalid identifier …".
+- An Apprise-style address `signal://host:port/` is accepted for a Signal channel and saved as `http://host:port`. Other wrong addresses say they must start with `http://` or `https://`.
+- A Signal group id that looks cut off (a missing final `=`) is refused with an explanation, in the form and in the Test button.
+- `/admin`: no place is preselected any more ("– Choose a place –"), so a long menu no longer pushes the page down.
+
 ## 2.16.1 – 2026-12-02
 - The organiser gets the notification-fee Swish QR by mail: automatically once per round after "Food is here", and a new "Email me this" button in the fee box resends it any time (shows when it was last sent). The mail is in the round's language and shows the total, count per channel, the QR, a Swish link, and number + message. Without an admin fee number it states the total and that the number is missing. Not sent for "No fee" rounds or rounds without fees; failed notifications are not counted.
 

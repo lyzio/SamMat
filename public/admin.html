@@ -168,9 +168,9 @@
     let openOpt = null; // option whose "applies to" panel is open
     let openSize = null;
     function renderPlaces() {
-      if (selectedPlace === null || !data.places.some((p) => p.id === selectedPlace)) selectedPlace = data.places[0]?.id ?? null;
+      if (selectedPlace === null || !data.places.some((p) => p.id === selectedPlace)) selectedPlace = null; // 2.16.2: no place is preselected, so a long menu does not push the page down
       const cur = data.places.find((p) => p.id === selectedPlace);
-      const placeOpts = data.places.map((p) => `<option value="${p.id}" ${p.id === selectedPlace ? 'selected' : ''}>${esc(p.name)}${p.location_id ? ` – ${esc(locName(p.location_id))}` : ''}</option>`).join('');
+      const placeOpts = `<option value="" ${selectedPlace === null ? 'selected' : ''}>– ${L('Välj ställe', 'Choose a place')} –</option>` + data.places.map((p) => `<option value="${p.id}" ${p.id === selectedPlace ? 'selected' : ''}>${esc(p.name)}${p.location_id ? ` – ${esc(locName(p.location_id))}` : ''}</option>`).join('');
       const items = data.menuItems.filter((m) => m.place_id === selectedPlace);
       const mains = items.filter((m) => m.category !== 'drink');
       const drinks = items.filter((m) => m.category === 'drink');
@@ -190,6 +190,7 @@
             <div><label for="pName">${L('Nytt ställe', 'New place')}</label><input id="pName" type="text" required maxlength="60" placeholder="${L('T.ex. Pizzeria Palma', 'E.g. Pizzeria Palma')}" /></div>
             <button type="submit">${L('Lägg till', 'Add')}</button>
           </form>
+          ${!cur && data.places.length ? `<div class="row" style="margin-top:18px"><div><label for="editPlace">${L('Redigera ställe', 'Edit place')}</label><select id="editPlace">${placeOpts}</select></div></div>` : ''}
           ${!cur ? '' : `
           <div class="row" style="margin-top:18px">
             <div><label for="editPlace">${L('Redigera ställe', 'Edit place')}</label><select id="editPlace">${placeOpts}</select></div>
@@ -288,8 +289,8 @@
         selectedPlace = r.id;
         await reload();
       });
+      if ($('editPlace')) $('editPlace').onchange = () => { selectedPlace = Number($('editPlace').value) || null; openOpt = null; openSize = null; renderPlaces(); };
       if (!cur) return;
-      $('editPlace').onchange = () => { selectedPlace = Number($('editPlace').value); openOpt = null; openSize = null; renderPlaces(); };
       if ($('placeLoc')) $('placeLoc').onchange = act(async () => {
         await api(`/api/admin/places/${selectedPlace}`, 'PATCH', { locationId: $('placeLoc').value ? Number($('placeLoc').value) : null });
         await reload();

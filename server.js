@@ -1809,7 +1809,12 @@ async function sendViaChannel(c, o, r, extra) {
     if (target) payload.urls = target;
   }
   const res = await fetch(u, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // 2.16.2: include what the service said (shortened), e.g. "Invalid identifier group.…"
+    let why = ''; try { const t = await res.text(); try { const j = JSON.parse(t); why = String(j.error || j.message || j.detail || t); } catch { why = t; } } catch { /* ignore */ }
+    why = why.replace(/\s+/g, ' ').trim().slice(0, 200);
+    throw new Error(`HTTP ${res.status}${why ? ': ' + why : ''}`);
+  }
 }
 async function sendChannels(r, orders, both) {
   const rest = []; let viaChannel = 0; let fellBack = 0;
@@ -2376,13 +2381,14 @@ app.put('/api/admin/channels', requireAdmin, (req, res) => {
   const out = [];
   for (const c of list) {
     const type = CHANNEL_TYPES.includes(c.type) ? c.type : 'apprise';
-    const name = clean(c.name, 40), address = clean(c.address, 1000), sender = clean(c.sender, 20);
+    const name = clean(c.name, 40), address = cleanChannelAddress(type, clean(c.address, 1000)), sender = clean(c.sender, 20);
     const target = ['apprise', 'signal'].includes(type) ? clean(c.target, 1000) : '';
     if (!name) return res.status(400).json({ error: 'Ange ett namn på aviseringssättet.' });
-    if (!/^https?:\/\/\S+$/.test(address)) return res.status(400).json({ error: `Ogiltig Apprise-adress (måste börja med http:// eller https://): ${address.slice(0, 50)}` });
+    if (!/^https?:\/\/\S+$/.test(address)) return res.status(400).json({ error: `Ogiltig adress (måste börja med http:// eller https://): ${address.slice(0, 50)}` });
     if (type === 'signal') {
       if (!/^\+?\d{6,15}$/.test(sender.replace(/[\s-]/g, ''))) return res.status(400).json({ error: `Ange avsändarnumret för Signal (t.ex. +46701234567): ${name}` });
       if (!target) return res.status(400).json({ error: `Ange mottagare för Signal (ett nummer, group.… eller {number}): ${name}` });
+      const tp = signalTargetProblem(target); if (tp) return res.status(400).json({ error: `${tp} (${name})` });
     }
     if (type === 'ntfy' && !new URL(address).pathname.split('/').filter(Boolean).length) return res.status(400).json({ error: `ntfy-adressen måste sluta med ämnet, t.ex. https://ntfy.sh/lunch: ${name}` });
     const price = Math.max(0, Math.min(100, toInt(c.price) || 0));
@@ -2394,8 +2400,9 @@ app.put('/api/admin/channels', requireAdmin, (req, res) => {
 });
 app.post('/api/admin/channels/test', requireAdmin, async (req, res) => {
   const type = CHANNEL_TYPES.includes(req.body.type) ? req.body.type : 'apprise';
-  const c = { type, address: clean(req.body.address, 1000), target: ['apprise', 'signal'].includes(type) ? clean(req.body.target, 1000) : '', sender: clean(req.body.sender, 20).replace(/[\s-]/g, '') };
-  if (!/^https?:\/\/\S+$/.test(c.address)) return res.status(400).json({ error: 'Ogiltig adress.' });
+  const c = { type, address: cleanChannelAddress(type, clean(req.body.address, 1000)), target: ['apprise', 'signal'].includes(type) ? clean(req.body.target, 1000) : '', sender: clean(req.body.sender, 20).replace(/[\s-]/g, '') };
+  if (!/^https?:\/\/\S+$/.test(c.address)) return res.status(400).json({ error: 'Ogiltig adress (måste börja med http:// eller https://).' });
+  if (type === 'signal') { const tp = signalTargetProblem(c.target); if (tp) return res.status(400).json({ error: tp }); }
   let number = '';
   if (needsNumber(c)) { number = normNumber(req.body.number); if (!number) return res.status(400).json({ error: 'Ange ett giltigt testnummer.' }); }
   const fake = { slug: 'test', name: 'Testrunda', place_name: 'Pizzeria Test', creator_name: 'SamMat', event_date: todayStr(), close_at: null, food_eta: '12:00', is_open: 1 };
@@ -2417,6 +2424,19 @@ app.post('/api/admin/rounds/:id/free', requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+// 2.16.2: an Apprise-style address (signal://host:port/...) is turned into http://host:port; only the origin counts for Signal
+function cleanChannelAddress(type, a) {
+  a = String(a || '').trim();
+  if (type === 'signal') { const m = a.match(/^signals?:\/\/([^\s/?#]+)/i); if (m) return `${/^signals:/i.test(a) ? 'https' : 'http'}://${m[1]}`; }
+  return a;
+}
+// A cut-off group id (base64 must be padded with "=" to a multiple of 4)
+function signalTargetProblem(target) {
+  const m = /^group\.([A-Za-z0-9+/=_-]+)$/.exec(String(target || '').trim());
+  if (!m) return String(target || '').startsWith('group.') ? 'Gruppens id får bara innehålla bokstäver, siffror och tecknen + / = _ -.' : null;
+  if (m[1].length % 4 !== 0) return 'Gruppens id ser avkortat ut. Det ska vara hela texten från group. till och med ett eventuellt = på slutet.';
+  return null;
+}
 const HOOK_FORMATS = ['teams', 'slack', 'discord', 'ntfy', 'apprise', 'json'];
 const HOOK_EVENTS = Object.keys(EVENT_TEXT);
 app.get('/api/admin/webhooks', requireAdmin, (req, res) => res.json({ hooks: getHooks(), formats: HOOK_FORMATS, events: HOOK_EVENTS, locations: listLocations(), companies: listCompanies() }));
