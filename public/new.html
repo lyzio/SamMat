@@ -126,7 +126,7 @@
           <div class="grid-form">
             <div><label for="creator">${L('Ditt namn', 'Your name')}</label>
               <input id="creator" type="text" required maxlength="40" autocomplete="given-name" value="${esc(store.get('sammat_name'))}" /></div>
-            <div><label for="swish">${L('Ditt Swish-nummer', 'Your Swish number')}</label>
+            <div id="swishWrap"><label for="swish">${L('Ditt Swish-nummer', 'Your Swish number')}</label>
               <input id="swish" type="tel" required placeholder="070 123 45 67" value="${esc(store.get('sammat_swish'))}" /></div>
           </div>
 
@@ -140,6 +140,7 @@
           <select id="payMode">
             ${opt('after', 'Efter maten – jag skickar betalningsmejl (kan justera efter kvittot)', 'After the food – I send payment mails (can adjust to the receipt)')}
             ${opt('before', 'Direkt vid beställning – Swish visas när man beställt', 'When ordering – Swish is shown right after ordering')}
+            ${opt('organiser', 'Arrangören betalar – ingen betalning, bra för att bjuda eller räkna antal', 'Organiser pays – no payment, good for treating people or counting who comes')}
           </select>
 
           <div class="grid-form">
@@ -233,6 +234,8 @@
       }
       ['remind', 'remindAt', 'date', 'closeAt'].forEach((id) => $(id) && $(id).addEventListener('change', updateRemind));
 
+      const syncPay = () => { const org = $('payMode').value === 'organiser'; $('swishWrap').hidden = org; $('swish').required = !org; };
+      $('payMode').onchange = syncPay; syncPay();
       $('f').onsubmit = async (e) => {
         e.preventDefault();
         $('err').innerHTML = '';
@@ -262,7 +265,7 @@
           const r = await api('/api/rounds', 'POST', body);
           store.set('sammat_name', body.creatorName);
           if ($('comp')) store.set('sammat_company', $('comp').value);
-          store.set('sammat_swish', body.swishNumber);
+          if (body.swishNumber) store.set('sammat_swish', body.swishNumber);
           if (body.creatorEmail) store.set('sammat_email', body.creatorEmail);
           done(r, body.creatorEmail);
         } catch (ex) {

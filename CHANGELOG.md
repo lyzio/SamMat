@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.20.0 – 2026-12-02
+- New way to pay: **"Arrangören betalar" / "Organiser pays"**, next to "after the food" and "when ordering". Use it to treat colleagues or to count who comes (for example a Christmas buffet). The form is the ordinary order, but nothing is asked from the people: no Swish, no payment page, no payment mail or reminder, and no Swish number is needed to start the round.
+- Notification fees in such a round are free for the people, but the organiser owes them to the site owner as usual, so the "fees to forward" box and the fee mail still appear.
+- The organiser's page says "Organiser pays", shows the number of people signed up, and hides the payment parts.
+
 ## 2.19.0 – 2026-12-02
 - **Several ways to be notified.** The choice is now checkboxes: e-mail is always ticked (and cannot be unticked), and the person can add any of the other ways. Every paid way costs its own price and the prices are added. If one way fails, only that way's fee is removed; the others still count.
 - **E-mail always goes out** for "Maten är här", and the extra ways are sent in addition (before, a chosen channel replaced the mail unless it failed).

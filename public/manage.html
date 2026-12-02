@@ -123,7 +123,7 @@
             ${r.locationName ? `<span>📍 ${esc(r.locationName)}</span>` : ''}
             ${r.companyName ? `<span>🏢 ${esc(r.companyName)}</span>` : ''}
             <span>${L('av', 'by')} ${esc(r.creatorName)}</span>
-            <span>Swish <strong>${esc(r.swishNumber)}</strong> ${r.payMode === 'before' ? L('(betalas direkt)', '(paid when ordering)') : L('(betalas efter)', '(paid afterwards)')}</span>
+            ${r.payMode === 'organiser' ? `<span><strong>${L('Arrangören betalar', 'Organiser pays')}</strong></span>` : `<span>Swish <strong>${esc(r.swishNumber)}</strong> ${r.payMode === 'before' ? L('(betalas direkt)', '(paid when ordering)') : L('(betalas efter)', '(paid afterwards)')}</span>`}
             <span>${L('För', 'For')} <strong>${esc(dayWord(r.eventDate))}</strong></span>
             ${r.isOpen && r.closeAt ? `<span>${L('Stänger', 'Closes')} <strong>${esc(whenShort(r.closeAt))}</strong> (${until(r.closeAt)})</span>` : ''}
             ${r.foodEta ? `<span>${L('Mat ca', 'Food approx.')} <strong>${esc(r.foodEta)}</strong></span>` : ''}
@@ -207,6 +207,7 @@
       const mailed = (o) => [o.reminder_mail_at ? `🔔 ${t(o.reminder_mail_at)}` : '', o.food_mail_at ? `🍽️ ${t(o.food_mail_at)}` : '',
         o.pay_mail_at ? `💸 ${t(o.pay_mail_at)}` : '', o.pay_remind_at ? `⏰ ${t(o.pay_remind_at)}` : ''].filter(Boolean).join('<br>');
       const paidCell = (o) => {
+        if (r.payMode === 'organiser') return '';
         const part = o.paid > 0 && !o.isPaid;
         return `<input type="checkbox" data-paid="${o.ref}" ${o.isPaid ? 'checked' : ''} />
           ${o.fee ? `<div class="muted" style="font-size:.75rem" title="${L('Aviseringsavgift', 'Notification fee')}">+${o.fee} kr ${L('avisering', 'notice')}</div>` : ''}
@@ -266,14 +267,15 @@
           </details>
         </div>
         <div class="card no-print">
-          <h2>${L('Betalning', 'Payment')}</h2>
-          <p class="muted">${L('Att få in', 'To collect')}: <strong>${owed} kr</strong> · ${L('Swishat', 'Paid')}: <strong>${paidSum} kr</strong> · ${L('Kvar', 'Left')}: <strong>${owed - paidSum} kr</strong></p>
-          <form id="sharedForm" class="row" style="margin:6px 0 4px">
+          <h2>${r.payMode === 'organiser' ? L('Anmälda', 'Signed up') : L('Betalning', 'Payment')}</h2>
+          ${r.payMode === 'organiser' ? `<p class="muted">${L('Du bjuder – ingen betalar något. Antal', 'You are paying – nobody pays anything. Number')}: <strong>${orders.length}</strong></p>` : ''}
+          <p class="muted" ${r.payMode === 'organiser' ? 'hidden' : ''}>${L('Att få in', 'To collect')}: <strong>${owed} kr</strong> · ${L('Swishat', 'Paid')}: <strong>${paidSum} kr</strong> · ${L('Kvar', 'Left')}: <strong>${owed - paidSum} kr</strong></p>
+          <form id="sharedForm" class="row" style="margin:6px 0 4px" ${r.payMode === 'organiser' ? 'hidden' : ''}>
             <div><label for="shLabel">${L('Gemensam kostnad', 'Shared cost')}</label><input id="shLabel" type="text" maxlength="40" placeholder="${L('T.ex. Utkörning', 'E.g. Delivery')}" value="${esc(r.sharedLabel)}" /></div>
             <div style="max-width:140px;min-width:110px"><label for="shCost">${L('Belopp kr', 'Amount kr')}</label><input id="shCost" type="number" min="0" value="${r.sharedCost || ''}" placeholder="0" /></div>
             <button type="submit" class="secondary">${L('Fördela', 'Split')}</button>
           </form>
-          <p class="muted" style="font-size:.82rem;margin:4px 0 0">
+          <p class="muted" style="font-size:.82rem;margin:4px 0 0" ${r.payMode === 'organiser' ? 'hidden' : ''}>
             ${r.sharedCost && orders.length ? (() => { const lo = Math.floor(r.sharedCost / orders.length), hi = Math.ceil(r.sharedCost / orders.length); return L(`${r.sharedCost} kr delas lika på ${orders.length} – ${lo === hi ? lo : lo + '–' + hi} kr var. `, `${r.sharedCost} kr split between ${orders.length} – ${lo === hi ? lo : lo + '–' + hi} kr each. `); })() : L('Delas lika på alla som inte avbokat. ', 'Split equally between everyone who has not cancelled. ')}
             ${r.payMode === 'before'
               ? L('Alla fick Swish direkt med menypriset. Kryssa "Swishat" när de betalt – ändras priset eller tillkommer en gemensam kostnad efteråt, får de ett betalningsmejl med bara mellanskillnaden.', 'Everyone got Swish right away with the menu price. Tick "Paid" when they have paid – if the price changes or a shared cost is added later, the payment mail asks only for the difference.')
@@ -320,7 +322,7 @@
           <textarea id="mailExtra" rows="2" maxlength="500" placeholder="${L('T.ex. Maten står i köket på plan 3', 'E.g. The food is in the kitchen on the 3rd floor')}"></textarea>
           <div class="row" style="margin-top:12px">
             <button data-mail="food" style="flex:0 0 auto">🍽️ ${L('Maten är här', 'The food is here')} (<span id="cntFood">0</span>)</button>
-            <button data-mail="pay" class="go" style="flex:0 0 auto">💸 ${L('Skicka betalningsmejl', 'Send payment mails')} (<span id="cntPay">0</span> ${L('med belopp kvar', 'with an amount left')})</button>
+            <button data-mail="pay" class="go" style="flex:0 0 auto" ${r.payMode === 'organiser' ? 'hidden' : ''}>💸 ${L('Skicka betalningsmejl', 'Send payment mails')} (<span id="cntPay">0</span> ${L('med belopp kvar', 'with an amount left')})</button>
             <button data-mail="reminder" class="secondary" style="flex:0 0 auto">🔔 ${L('Skicka påminnelse nu', 'Send reminder now')} (<span id="cntRem">0</span>)</button>
             <button data-mail="orders" class="secondary" style="flex:0 0 auto">📋 ${L('Mejla orderlistan till mig', 'Mail me the order list')}</button>
           </div>
@@ -400,6 +402,7 @@
               <select id="sPay">
                 <option value="after" ${r.payMode === 'after' ? 'selected' : ''}>${L('Efter maten – betalningsmejl', 'After the food – payment mail')}</option>
                 <option value="before" ${r.payMode === 'before' ? 'selected' : ''}>${L('Direkt vid beställning', 'When ordering')}</option>
+                <option value="organiser" ${r.payMode === 'organiser' ? 'selected' : ''}>${L('Arrangören betalar', 'Organiser pays')}</option>
               </select>
               ${data.mailConfigured ? `<label class="check"><input type="checkbox" id="sConfirm" ${r.confirm ? 'checked' : ''} />
                 <span>${L('Be alla bekräfta eller avboka i påminnelsen', 'Ask everyone to confirm or cancel in the reminder')}</span></label>

@@ -301,6 +301,8 @@ const offIds = (r) => { try { const l = JSON.parse(r.off_channels || '[]'); retu
 // A channel with a price can be switched off by the organiser for the round (free ways always stay)
 const channelOn = (c, r) => c.active && !(c.price > 0 && offIds(r).includes(c.id));
 // The ids of paid channels the organiser switched off, as JSON for the round
+// 'after' = payment mail after the food, 'before' = Swish right after ordering, 'organiser' = the organiser pays (2.20.0)
+const payModeOf = (v) => (v === 'before' || v === 'organiser' ? v : 'after');
 const offList = (v) => JSON.stringify([...new Set((Array.isArray(v) ? v : []).map(toInt).filter((id) => { const c = getChannels().find((x) => x.id === id); return c && c.price > 0; }))]);
 const channelsFor = (r) => getChannels().filter((c) => channelOn(c, r)).map((c) => ({
   id: c.id, name: c.name, nameEn: c.nameEn || '', hint: c.hint || '', hintEn: c.hintEn || '',
@@ -343,9 +345,10 @@ const notifyView = (o, r) => { const l = chosen(o); return { channels: channelsF
 // ---------- Money ----------
 // Shared cost (e.g. delivery) split equally over active orders in whole kronor; the first orders take the remainder.
 function sharesFor(roundId) {
-  const r = db.prepare('SELECT shared_cost, free_notify FROM rounds WHERE id = ?').get(roundId);
+  const r = db.prepare('SELECT shared_cost, free_notify, pay_mode FROM rounds WHERE id = ?').get(roundId);
   const active = db.prepare(`SELECT id FROM orders WHERE round_id = ? AND ${LIVE} ORDER BY nr`).all(roundId);
   const m = new Map();
+  m.orgPays = Boolean(r && r.pay_mode === 'organiser'); // read by money(): nothing is asked from the people
   const cost = r ? r.shared_cost : 0;
   if (!cost || !active.length) return m;
   const base = Math.floor(cost / active.length);
@@ -359,10 +362,12 @@ function money(o, shares) {
   const out = o.cancelled_at || !o.verified_at; // cancelled or not yet confirmed: nothing to pay
   const share = out ? 0 : (shares.get(o.id) || 0);
   // Notification fee: its own line; none in a free round, and none if the sending failed (the person got a mail instead)
-  const fee = out ? 0 : chosen(o).reduce((sum, e) => sum + (e.f ? 0 : e.p || 0), 0);
-  const owed = out ? 0 : food + share + fee;
+  const notifyCost = out ? 0 : chosen(o).reduce((sum, e) => sum + (e.f ? 0 : e.p || 0), 0); // what the notifications cost (the organiser forwards it)
+  const orgPays = Boolean(shares.orgPays); // "organiser pays": the person owes nothing, not even the notification fee
+  const fee = orgPays ? 0 : notifyCost;
+  const owed = out || orgPays ? 0 : food + share + fee;
   const paid = o.paid_amount || 0;
-  return { food, share, fee, owed, paid, outstanding: Math.max(0, owed - paid), isPaid: owed > 0 && paid >= owed };
+  return { food, share, fee, notifyCost, owed, paid, outstanding: Math.max(0, owed - paid), isPaid: owed > 0 && paid >= owed };
 }
 // For the restaurant: dish, add-ons, removals. Drinks are listed separately at the bottom of the order list.
 // Size is only written when it is not the standard one (size_text is empty for the standard size)
@@ -511,7 +516,7 @@ function publicRound(r) {
     reminderAt: r.reminder_at,
     reminderSentAt: r.reminder_sent_at,
     confirm: Boolean(r.confirm),
-    payMode: r.pay_mode === 'before' ? 'before' : 'after',
+    payMode: payModeOf(r.pay_mode),
     sharedCost: r.shared_cost,
     sharedLabel: r.shared_label,
     orderCount: db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND ${LIVE}`).get(r.id).n,
@@ -914,7 +919,7 @@ app.post('/api/rounds', async (req, res) => {
   const eventDate = parseEventDate(req.body.eventDate);
   const reminder = parseFuture(req.body.reminderAt, 'påminnelsetid');
   const confirm = Boolean(req.body.confirm) && Boolean(reminder.value);
-  const payMode = req.body.payMode === 'before' ? 'before' : 'after';
+  const payMode = payModeOf(req.body.payMode);
   const companyId = companyIdOr(req.body.companyId);
   const sharedCost = Math.max(0, Math.min(100000, toInt(req.body.sharedCost) || 0));
   const sharedLabel = clean(req.body.sharedLabel, 40);
@@ -924,7 +929,7 @@ app.post('/api/rounds', async (req, res) => {
 
   if (!place) return res.status(400).json({ error: 'Välj ett ställe.' });
   if (!creatorName) return res.status(400).json({ error: 'Ange ditt namn.' });
-  if (swishDigits(swishNumber).length < 8) return res.status(400).json({ error: 'Ange ditt Swish-nummer.' });
+  if (payMode !== 'organiser' && swishDigits(swishNumber).length < 8) return res.status(400).json({ error: 'Ange ditt Swish-nummer.' });
   if (creatorEmail && !isEmail(creatorEmail)) return res.status(400).json({ error: 'Ogiltig e-postadress.' });
   if (mailOrders && !creatorEmail) return res.status(400).json({ error: 'Ange din e-post för att få orderlistan mejlad.' });
   if (maxOrders.error) return res.status(400).json({ error: maxOrders.error });
@@ -1148,7 +1153,7 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
     ...autoFlag(flags),
     nr: null, editToken: payToken, code: db.prepare('SELECT code FROM orders WHERE id = ?').get(orderId).code, closeAt: r.close_at, needsVerify: VERIFY, verifySent,
     payMode: r.pay_mode, payToken: r.pay_mode === 'before' && !VERIFY ? payToken : undefined, mailConfigured,
-    customerName: o.customerName, email: o.email, title, foodEta: r.food_eta, eventDate: r.event_date,
+    customerName: o.customerName, creatorName: r.creator_name, email: o.email, title, foodEta: r.food_eta, eventDate: r.event_date,
     isToday: r.event_date === todayStr(), reminderAt: r.reminder_sent_at ? null : r.reminder_at, confirm: Boolean(r.confirm),
     itemName: shown.item_name, addonsText: shown.addons_text, removalsText: shown.removals_text, extrasText: shown.extras_text, totalPrice: o.totalPrice
   });
@@ -1324,6 +1329,7 @@ app.get('/api/pay/:token', async (req, res) => {
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: 'Betalningen hittades inte. Rundan kan vara avslutad.' });
   if (!o.verified_at) return res.status(400).json({ error: T(req, 'Bekräfta beställningen via mejlet först.', 'Confirm the order from the e-mail first.') });
+  if (r.pay_mode === 'organiser') return res.status(400).json({ error: T(req, `${r.creator_name} bjuder – du behöver inte betala något.`, `${r.creator_name} is paying – you do not need to pay anything.`) });
   const mo = money(o, sharesFor(r.id));
   const sw = swishFor(o, r, mo.outstanding);
   let qrSvg = '';
@@ -1410,7 +1416,7 @@ async function feeBoxFor(r, opts = {}) {
   const sh = sharesFor(r.id);
   const by = new Map(); let total = 0;
   for (const o of ordersOf(r.id)) {
-    if (money(o, sh).fee <= 0) continue; // cancelled or not confirmed
+    if (money(o, sh).notifyCost <= 0) continue; // cancelled or not confirmed
     for (const e of chosen(o)) {
       if (e.f || !(e.p > 0)) continue;
       const name = (channelById(e.c) || {}).name || '?';
@@ -1532,7 +1538,7 @@ app.patch('/api/rounds/:slug', requireRound, (req, res) => {
     }
   }
   if ('confirm' in b) set.confirm = b.confirm ? 1 : 0;
-  if ('payMode' in b) set.pay_mode = b.payMode === 'before' ? 'before' : 'after';
+  if ('payMode' in b) set.pay_mode = payModeOf(b.payMode);
   if ('companyId' in b) set.company_id = companyIdOr(b.companyId);
   if ('maxOrders' in b) {
     const m = parseMax(b.maxOrders);
@@ -2005,6 +2011,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
 });
 
 app.post('/api/rounds/:slug/mail/pay', requireRound, async (req, res) => {
+  if (req.round.pay_mode === 'organiser') return res.status(400).json({ error: 'Arrangören betalar i den här rundan – det finns inget att mejla om betalning.' });
   if (!mailGuard(req, res)) return;
   const r = req.round;
   const extra = clean(req.body.extra, 500);

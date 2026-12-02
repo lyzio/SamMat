@@ -235,7 +235,8 @@
         ${infoHtml(round)}
         ${ed ? `<p class="muted">${ed.cancelled ? L('Den här beställningen är <strong>avbokad</strong>. Spara för att boka den igen.', 'This order is <strong>cancelled</strong>. Save to book it again.')
               : L('Ändra och spara, eller avboka.', 'Change and save, or cancel.')}${round.closeAt ? ` ${L('Går att ändra till', 'Can be changed until')} ${esc(whenShort(round.closeAt))}.` : ''}</p>`
-            : `<p class="muted">${round.payMode === 'before' ? L('Du swishar direkt när du har beställt.', 'You pay with Swish right after ordering.')
+            : `<p class="muted">${round.payMode === 'organiser' ? L(`${esc(round.creatorName)} bjuder – du behöver inte betala något.`, `${esc(round.creatorName)} is paying – you do not need to pay anything.`)
+              : round.payMode === 'before' ? L('Du swishar direkt när du har beställt.', 'You pay with Swish right after ordering.')
               : L('Du betalar efter maten – du får ett mejl med belopp och Swish.', 'You pay after the food – you get an e-mail with the amount and Swish.')}</p>`}
         ${ed && !ed.verified && !ed.cancelled ? verifyBoxHtml(ed.email) : ''}
         ${ed ? (ed.code ? `<p class="muted" style="margin:0 0 10px">${L('Din kod', 'Your code')}: <strong style="font-size:1.1rem;letter-spacing:.1em">${esc(ed.code)}</strong></p>` : '') : codeHtml() + mineHtml()}
@@ -512,8 +513,8 @@
         ${o.isToday ? '' : `<p>${L('Maten är för', 'The food is for')} <strong>${esc(dayWord(o.eventDate))}</strong>.</p>`}
         ${o.reminderAt ? `<p>${L(`Du får en påminnelse ${esc(whenShort(o.reminderAt))}${o.confirm ? ' där du bekräftar eller avbokar' : ''}.`,
           `You get a reminder ${esc(whenShort(o.reminderAt))}${o.confirm ? ' where you confirm or cancel' : ''}.`)}</p>` : ''}
-        <p>${L(`Betala inte nu. Du får ett mejl till <strong>${esc(o.email)}</strong> när maten är här${o.foodEta ? ` (ca ${esc(o.foodEta)})` : ''}, och ett med exakt belopp och Swish efteråt.`,
-          `Don't pay now. You get an e-mail at <strong>${esc(o.email)}</strong> when the food is here${o.foodEta ? ` (approx. ${esc(o.foodEta)})` : ''}, and one with the exact amount and Swish afterwards.`)}</p>
+        ${o.payMode === 'organiser' ? `<p>${L(`${esc(o.creatorName)} bjuder – du behöver inte betala något. Du får ett mejl till <strong>${esc(o.email)}</strong> när maten är här.`, `${esc(o.creatorName)} is paying – you do not need to pay anything. You get an e-mail at <strong>${esc(o.email)}</strong> when the food is here.`)}</p>` : `<p>${L(`Betala inte nu. Du får ett mejl till <strong>${esc(o.email)}</strong> när maten är här${o.foodEta ? ` (ca ${esc(o.foodEta)})` : ''}, och ett med exakt belopp och Swish efteråt.`,
+          `Don't pay now. You get an e-mail at <strong>${esc(o.email)}</strong> when the food is here${o.foodEta ? ` (approx. ${esc(o.foodEta)})` : ''}, and one with the exact amount and Swish afterwards.`)}</p>`}
         ${editBoxHtml(o.editToken, o.closeAt, o.code)}
         <button class="secondary full" id="again">${L('Lägg en beställning till', 'Place another order')}</button>
         <div id="install"></div>`;
