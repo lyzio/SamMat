@@ -42,8 +42,8 @@
         return;
       }
       document.getElementById('logout').hidden = false;
-      el.innerHTML = '<div id="rounds"></div><div id="places"></div><div id="translations"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="channels"></div><div id="mailtest"></div>';
-      renderRounds(); renderPlaces(); renderTranslations(); renderLocations(); renderCompanies(); renderMailTest(); renderHooks(); renderChannels();
+      el.innerHTML = '<div id="rounds"></div><div id="features"></div><div id="stats"></div><div id="places"></div><div id="translations"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="channels"></div><div id="mailtest"></div>';
+      renderRounds(); renderFeatures(); renderStats(); renderPlaces(); renderTranslations(); renderLocations(); renderCompanies(); renderMailTest(); renderHooks(); renderChannels();
       timer = setInterval(async () => {
         try { data = await api('/api/admin/overview'); renderRounds(); } catch { /* ignore */ }
       }, 15000);
@@ -144,7 +144,7 @@
     function renderRounds() {
       const rows = data.rounds.map((r) => `
         <tr>
-          <td><a href="/r/${esc(r.slug)}" style="font-weight:700">${esc(r.title)}</a><div class="muted" style="font-size:.8rem">${[r.name ? esc(r.placeName) : '', r.locationName ? '📍 ' + esc(r.locationName) : '', r.companyName ? '🏢 ' + esc(r.companyName) : ''].filter(Boolean).join(' · ')}</div></td>
+          <td><a href="/r/${esc(r.slug)}" style="font-weight:700">${esc(r.title)}</a>${testTag(r)}<div class="muted" style="font-size:.8rem">${[r.name ? esc(r.placeName) : '', r.locationName ? '📍 ' + esc(r.locationName) : '', r.companyName ? '🏢 ' + esc(r.companyName) : ''].filter(Boolean).join(' · ')}</div></td>
           <td>${esc(r.creatorName)}<div class="muted" style="font-size:.8rem">${esc(r.creatorEmail)}</div></td>
           <td><span class="badge ${r.isOpen ? 'open' : 'closed'}">${r.isOpen ? L('Öppen', 'Open') : L('Stängd', 'Closed')}</span>
             ${r.isOpen && r.closeAt ? `<div class="muted" style="font-size:.8rem">${L('stänger', 'closes')} ${esc(whenShort(r.closeAt))}</div>` : ''}</td>
@@ -153,6 +153,7 @@
           <td style="font-size:.85rem">${esc(dayWord(r.eventDate))}<div class="muted" style="font-size:.75rem">${L('skapad', 'created')} ${new Date(r.createdAt).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })}</div></td>
           <td class="r" style="white-space:nowrap">
             <label class="check" style="display:inline-flex;margin:0 8px 0 0;min-width:0;font-size:.8rem" title="${L('Personerna betalar aviseringsavgiften som vanligt, men arrangören ska inte föra den vidare till admin (avgiftsrutan och avgiftsmejlet döljs).', 'People pay the notification fee as usual, but the organiser does not forward it to the admin (the fee box and fee mail are hidden).')}"><input type="checkbox" data-free="${r.id}" ${r.freeNotify ? 'checked' : ''} /><span>${L('Utan avgift', 'No fee')}</span></label>
+            <label class="check" style="display:inline-flex;margin:0 8px 0 0;min-width:0;font-size:.8rem"><input type="checkbox" data-test="${r.id}" ${r.test ? 'checked' : ''} /><span>${L('Testrunda', 'Test round')}</span></label>
             <a href="/r/${esc(r.slug)}/admin" class="muted" style="margin-right:8px">${L('Hantera', 'Manage')}</a>
             <button class="danger small" data-end-round="${r.id}" data-title="${esc(r.title)}" data-count="${r.orderCount}">${L('Avsluta', 'End')}</button></td>
         </tr>`).join('');
@@ -161,8 +162,70 @@
           <h2>${L('Pågående rundor', 'Ongoing rounds')} <span class="muted">(${data.rounds.length})</span></h2>
           ${data.rounds.length ? `<div class="table-scroll"><table>
             <thead><tr><th>${L('Runda', 'Round')}</th><th>${L('Skapad av', 'Created by')}</th><th>Status</th><th class="r">${L('Best.', 'Orders')}</th><th>PIN</th><th>${L('Datum', 'Date')}</th><th></th></tr></thead>
-            <tbody>${rows}</tbody></table></div>` : `<p class="muted">${L('Inga rundor just nu.', 'No rounds right now.')}</p>`}
+            <tbody>${rows}</tbody></table></div>
+            <p class="muted" style="font-size:.8rem">${L('Testrunda: inga webhooks eller rundnotiser och räknas inte i statistiken. Märker du en runda som test efter att datumet passerat ligger redan räknade rader kvar – de har ingen koppling till rundan.', 'Test round: no webhooks or new-round notices, and not counted in statistics. If you mark a round as a test after its date has passed, rows already counted remain – they have no link to the round.')}</p>` : `<p class="muted">${L('Inga rundor just nu.', 'No rounds right now.')}</p>`}
         </div>`;
+    }
+
+    // ---------- 2.21.0: statistics switch, Year in review, notice of new rounds ----------
+    const checkRow = (id, on, text) => `<label class="check" style="margin:4px 0"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} /><span>${text}</span></label>`;
+    async function renderFeatures() {
+      const f = await api('/api/admin/features');
+      const parts = [['dishes', L('Mest beställda rätter (med ställe)', 'Top dishes (with restaurant)')], ['places', L('Populäraste ställena', 'Top restaurants')],
+        ['when', L('Populäraste veckodag och månad', 'Most popular weekday and month')], ['drinks', L('Mest beställda drycker', 'Top drinks')]];
+      document.getElementById('features').innerHTML = `<div class="card">
+        <h2>${L('Notis om nya lunchrundor', 'Notice of new lunch rounds')}</h2>
+        ${checkRow('noticeOn', f.noticeOn, L('På – startsidan visar en strömbrytare i den installerade appen', 'On – the start page shows a switch in the installed app'))}
+        <p class="muted" style="font-size:.82rem;margin:0">${L(`${f.noticeCount} telefoner har slagit på notisen. Avstängt: inget skickas, men de ligger kvar.`, `${f.noticeCount} phones have switched the notice on. When off nothing is sent, but they are kept.`)}</p>
+        <h2 style="margin-top:18px">${L('Statistik', 'Statistics')}</h2>
+        ${checkRow('statsOn', f.statsOn, L('Spara anonym statistik (rundans datum, ställe, rätt/dryck och antal)', 'Save anonymous statistics (round date, restaurant, dish/drink and quantity)'))}
+        <p class="muted" style="font-size:.82rem;margin:0">${L('Avstängt sparas ingenting, och rundor vars datum passerar under tiden räknas inte i efterhand.', 'While off nothing is saved, and rounds whose date passes meanwhile are not counted later.')}</p>
+        <h2 style="margin-top:18px">${L('Året som gått', 'Year in review')}</h2>
+        <p class="muted" style="font-size:.82rem;margin:0 0 4px">${L('Öppen 20 december–30 januari på', 'Open 20 December to 30 January at')} <a href="/aret">/aret</a>${f.reviewYear ? ` (${L('öppen nu', 'open now')}: ${f.reviewYear})` : ''}. ${L('Antal beställda saker visas alltid.', 'The number of ordered items is always shown.')}</p>
+        ${parts.map(([k, text]) => `<label class="check" style="margin:4px 0"><input type="checkbox" class="rv-part" value="${k}" ${f.reviewParts.includes(k) ? 'checked' : ''} /><span>${text}</span></label>`).join('')}
+      </div>`;
+      const save = (body) => act(async () => { await api('/api/admin/features', 'PUT', body()); await renderFeatures(); await renderStats(); });
+      document.getElementById('noticeOn').onchange = save(() => ({ noticeOn: document.getElementById('noticeOn').checked }));
+      document.getElementById('statsOn').onchange = save(() => ({ statsOn: document.getElementById('statsOn').checked }));
+      document.querySelectorAll('.rv-part').forEach((c) => { c.onchange = save(() => ({ reviewParts: [...document.querySelectorAll('.rv-part:checked')].map((x) => x.value) })); });
+    }
+
+    let statsYear = '', statsBy = 'year', statsOpen = false;
+    async function renderStats() {
+      const s = await api('/api/admin/stats' + (statsYear ? `?year=${statsYear}` : ''));
+      const box = document.getElementById('stats');
+      const day = (d) => new Date(d + 'T12:00:00');
+      const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+      // [sort order, heading] for a date
+      const groups = {
+        year: () => [0, s.year],
+        month: (d) => [day(d).getMonth(), cap(day(d).toLocaleDateString(LOCALE, { month: 'long' }))],
+        weekday: (d) => [(day(d).getDay() + 6) % 7, cap(day(d).toLocaleDateString(LOCALE, { weekday: 'long' }))],
+        monthday: (d) => [day(d).getDate(), `${L('Den', 'Day')} ${day(d).getDate()}`]
+      };
+      const map = new Map();
+      for (const x of s.rows) {
+        const [order, title] = groups[statsBy](x.date);
+        const g = map.get(order) || { title, total: 0, items: new Map() };
+        const key = JSON.stringify([x.item, x.restaurant, x.kind]);
+        g.items.set(key, (g.items.get(key) || 0) + x.qty); g.total += x.qty; map.set(order, g);
+      }
+      const rows = [...map].sort((a, b) => a[0] - b[0]).map(([, g]) => `<tr><th colspan="2">${esc(g.title)}</th><th class="r">${g.total}</th></tr>` +
+        [...g.items].sort((a, b) => b[1] - a[1]).map(([k, q]) => { const [item, place, kind] = JSON.parse(k);
+          return `<tr><td>${esc(item)}${kind === 'drink' ? ` <span class="muted">(${L('dryck', 'drink')})</span>` : ''}</td><td class="muted">${esc(place)}</td><td class="r">${q}</td></tr>`; }).join('')).join('');
+      const opt = (v, text, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${text}</option>`;
+      box.innerHTML = `<div class="card"><details ${statsOpen ? 'open' : ''}><summary><strong>${L('Visa statistiken', 'Show the statistics')}</strong></summary>
+        ${s.year ? `<div class="row" style="margin-top:8px">
+          <div><label for="stYear">${L('År', 'Year')}</label><select id="stYear">${s.years.map((y) => opt(y, y, s.year)).join('')}</select></div>
+          <div><label for="stBy">${L('Per', 'By')}</label><select id="stBy">${opt('year', L('Hela året', 'Whole year'), statsBy)}${opt('month', L('Månad', 'Month'), statsBy)}${opt('weekday', L('Veckodag', 'Weekday'), statsBy)}${opt('monthday', L('Dag i månaden', 'Day of the month'), statsBy)}</select></div>
+        </div><div class="table-scroll"><table><tbody>${rows}</tbody></table></div>`
+          : `<p class="muted">${L('Ingen statistik än. Rundor räknas dagen efter sitt datum.', 'No statistics yet. Rounds are counted the day after their date.')}</p>`}
+      </details></div>`;
+      box.querySelector('details').ontoggle = (e) => { statsOpen = e.target.open; };
+      if (s.year) {
+        document.getElementById('stYear').onchange = act(async (e) => { statsYear = e.target.value; await renderStats(); });
+        document.getElementById('stBy').onchange = act(async (e) => { statsBy = e.target.value; await renderStats(); });
+      }
     }
 
     // ---------- Places & menus ----------
@@ -539,6 +602,8 @@
 
     // "Free" per round: no notification fee there
     el.addEventListener('change', act(async (e) => {
+      const t = e.target.dataset && e.target.dataset.test;
+      if (t) { await api(`/api/admin/rounds/${t}/test`, 'POST', { test: e.target.checked }); await reload(); return; }
       const f = e.target.dataset && e.target.dataset.free;
       if (!f) return;
       await api(`/api/admin/rounds/${f}/free`, 'POST', { free: e.target.checked });

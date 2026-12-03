@@ -17,6 +17,9 @@ Folk beställer själva utan konto, du får en färdig orderlista till restauran
 - **Storlekar**: en egen kategori per ställe/rätt, en standard och resten som tillägg på priset. Bara icke-standard skrivs i listorna.
 - **Aviseringssätt med pris**: admin lägger till sätt att få "Maten är här" (direkt till Signal, ntfy eller en webhook, eller via Apprise för SMS m.m.) med pris per avisering. Mejl är alltid gratis och standard. Avgiften blir en egen rad på beloppet; misslyckas sändningen får personen mejl och avgiften tas bort. Arrangören får en ruta med summan att föra vidare till admin (Swish-QR) och samma sak som mejl, automatiskt en gång efter "Maten är här" samt när hen trycker "Mejla mig det här". Admin kan markera en runda som "utan avgift".
 - **Webbnotis och orderkod**: en kanaltyp för webbnotiser (kräver att SamMat sparas som app, guide på `/guide/app`). Mejlet går alltid, notisen är en extra, även vid betalning. Varje order får en sexsiffrig kod som öppnar beställningen (ändra/avboka) på rundans sida medan rundan är öppen, med spärr efter fem fel.
+- **Notis om nya lunchrundor**: i den installerade appen kan man slå på en notis utan att beställa eller ha konto. Den följer filtret för ort/företag, högst en notis per telefon och timme. Av från start; admin slår på i `/admin`. Raderas efter `FAVORITE_DAYS` utan att appen öppnats, eller med "Glöm mig".
+- **Anonym statistik och Året som gått**: när en rundas datum passerat sparas datum, ställe, rätt/dryck och antal – inga personuppgifter. Statistiken rensas inte, visas i `/admin` och som en sammanfattning på `/aret` 20 december–30 januari. På från start; kan stängas av i `/admin`.
+- **Testrunda** (kräver admin-PIN): märks TEST, inga webhooks eller rundnotiser och räknas inte i statistiken.
 - **Flera aviseringssätt, Signal-webhook, arrangören betalar**: aviseringsvalet är kryssrutor (mejl alltid på), arrangören kan stänga av betalda sätt, en Signal-grupp kan vara en webhook med öppen inbjudningslänk på startsidan, och betalsättet "Arrangören betalar" gör att ingen behöver swisha.
 - **Ordernummer vid stängning**: numren delas ut när beställningen stängs, sorterade så att lika beställningar hamnar intill varandra. Valfritt maxantal beställningar per runda.
 - **Ändra eller avboka själv**: efter beställningen visas en länk som fungerar tills beställningen stänger. Webbläsaren kommer ihåg den.
@@ -175,6 +178,8 @@ Allt ligger i `server.js` (Express + better-sqlite3 + nodemailer) och `public/` 
 - Högst 5 nya rundor per IP och timme.
 - Avslutade rundor raderas med `secure_delete` och WAL-checkpoint, så att namn och e-post inte ligger kvar i filen.
 - "Kom ihåg" är opt-in. E-posten sparas som HMAC med ett slumpat salt per installation, och uppslag kräver både e-post och namn.
+- Anonym statistik: datum, ställe, rätt/dryck och antal. Inga personuppgifter och ingen koppling till person eller beställning. Sparas tills vidare, kan stängas av i `/admin`.
+- Notis om nya rundor: telefonens notisadress, filtret och språket sparas. Raderas vid avstängning, "Glöm mig", död adress eller efter `FAVORITE_DAYS` utan att appen öppnats. Admin kan stänga av funktionen.
 - Inga externa resurser: typsnitten (Bangers, Bitter och Nunito Sans via `@fontsource`) serveras lokalt.
 
 ## Licens

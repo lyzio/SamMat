@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SamMat – Året som gått</title>
+  <link rel="icon" href="/favicon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="apple-mobile-web-app-title" content="SamMat" />
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png" />
+  <meta name="theme-color" content="#1e272e" />
+  <link rel="stylesheet" href="/style.css" />
+  <script src="/common.js"></script>
+</head>
+<body>
+  <div class="wrap narrow">
+    <div class="topbar"><a href="/" class="logo">SamMat</a><a href="/" data-sv="← Startsidan" data-en="← Start page">← Startsidan</a></div>
+    <div id="app"></div>
+  </div>
+  <script>
+    const appEl = document.getElementById('app');
+    const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+    // 4 January 2026 is a Sunday (weekday 0)
+    const weekdayName = (n) => cap(new Date(2026, 0, 4 + n, 12).toLocaleDateString(LOCALE, { weekday: 'long' }));
+    const monthName = (n) => cap(new Date(2026, n - 1, 1, 12).toLocaleDateString(LOCALE, { month: 'long' }));
+    const items = (n) => `${n} ${L('st', n === 1 ? 'item' : 'items')}`;
+    const list = (title, rows) => (rows && rows.length ? `<div class="card"><h2>${title}</h2><table><tbody>${rows.map((x, i) => `
+      <tr><td>${i + 1}. <strong>${esc(x.name)}</strong>${x.restaurant ? `<div class="muted" style="font-size:.85rem">${esc(x.restaurant)}</div>` : ''}</td>
+        <td class="r">${items(x.qty)}</td></tr>`).join('')}</tbody></table></div>` : '');
+
+    api('/api/review').then((r) => {
+      document.title = `SamMat – ${L('Året som gått', 'Year in review')} ${r.year}`;
+      appEl.innerHTML = `
+        <h1>🎉 ${L('Året som gått', 'Year in review')} ${r.year}</h1>
+        <div class="card center"><div class="pin-big">${r.total}</div><p style="margin:4px 0 0">${L('beställda rätter och drycker', 'dishes and drinks ordered')}</p></div>
+        ${list(L('Mest beställda rätter', 'Top dishes'), r.dishes)}
+        ${list(L('Populäraste ställena', 'Top restaurants'), r.places)}
+        ${r.weekday ? `<div class="card"><h2>${L('Populäraste dag och månad', 'Most popular day and month')}</h2>
+          <p style="margin:0">${L('Veckodag', 'Weekday')}: <strong>${weekdayName(r.weekday.key)}</strong> (${items(r.weekday.qty)})<br>
+          ${L('Månad', 'Month')}: <strong>${monthName(r.month.key)}</strong> (${items(r.month.qty)})</p></div>` : ''}
+        ${list(L('Mest beställda drycker', 'Top drinks'), r.drinks)}`;
+    }).catch((e) => { appEl.innerHTML = `<div class="card"><h1>${L('Året som gått', 'Year in review')}</h1><p class="muted">${esc(e.message)}</p></div>`; });
+  </script>
+</body>
+</html>

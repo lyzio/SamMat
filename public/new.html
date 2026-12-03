@@ -185,6 +185,11 @@
             <span>${L('Mejla orderlistan till mig när beställningen stängs', 'Mail me the order list when ordering closes')}</span></label>
           <p class="muted" style="margin:6px 0 0;font-size:.82rem">${L('Med e-post får du också länkarna och PIN-koden mejlade.', 'With an e-mail you also get the links and the PIN code by mail.')}</p>` : ''}
 
+          <label class="check"><input type="checkbox" id="test" />
+            <span>${L('Testrunda', 'Test round')} <span class="muted">(${L('märks TEST, inga webhooks eller rundnotiser, räknas inte i statistiken – kräver admin-PIN', 'tagged TEST, no webhooks or new-round notices, not counted in statistics – needs the admin PIN')})</span></span></label>
+          <div id="testPinWrap" hidden><label for="testPin">${L('Admin-PIN', 'Admin PIN')}</label>
+            <input id="testPin" type="password" inputmode="numeric" autocomplete="off" maxlength="20" /></div>
+
           <div id="err"></div>
           <button type="submit" class="primary" id="go">${L('Starta', 'Start')}</button>
         </form>`;
@@ -236,12 +241,15 @@
 
       const syncPay = () => { const org = $('payMode').value === 'organiser'; $('swishWrap').hidden = org; $('swish').required = !org; };
       $('payMode').onchange = syncPay; syncPay();
+      $('test').onchange = () => { $('testPinWrap').hidden = !$('test').checked; };
       $('f').onsubmit = async (e) => {
         e.preventDefault();
         $('err').innerHTML = '';
         $('go').disabled = true;
         const body = {
           createPin: createPinValue || undefined,
+          test: $('test').checked,
+          adminPin: $('test').checked ? $('testPin').value.trim() : undefined,
           placeId: Number($('place').value),
           name: $('name').value.trim(),
           creatorName: $('creator').value.trim(),
@@ -279,7 +287,7 @@
     function done(r, email) {
       appEl.innerHTML = `
         <h1>${L('Klart!', 'Done!')} 🎉</h1>
-        <p>${L(`<strong>${esc(r.title)}</strong> är igång – för <strong>${esc(dayWord(r.eventDate))}</strong>`, `<strong>${esc(r.title)}</strong> is up – for <strong>${esc(dayWord(r.eventDate))}</strong>`)}${r.closeAt ? `, ${L('stänger', 'closes')} <strong>${esc(whenShort(r.closeAt))}</strong>` : ''}.
+        <p>${r.test ? testTag(r) + ' ' : ''}${L(`<strong>${esc(r.title)}</strong> är igång – för <strong>${esc(dayWord(r.eventDate))}</strong>`, `<strong>${esc(r.title)}</strong> is up – for <strong>${esc(dayWord(r.eventDate))}</strong>`)}${r.closeAt ? `, ${L('stänger', 'closes')} <strong>${esc(whenShort(r.closeAt))}</strong>` : ''}.
           ${r.reminderAt ? `<br><span class="muted">${L(`Påminnelse${r.confirm ? ' med bekräfta/avboka' : ''} skickas`, `Reminder${r.confirm ? ' with confirm/cancel' : ''} is sent`)} ${esc(whenShort(r.reminderAt))}.</span>` : ''}</p>
 
         <label>${L('Dela den här länken', 'Share this link')}</label>

@@ -176,6 +176,9 @@ function reminderPreset(kind, eventYmd, closeIso) {
 }
 const isoToLocal = (iso) => { if (!iso) return ''; const d = new Date(iso); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 
+// ---------- TEST tag (2.21.0) ----------
+const testTag = (r) => (r && r.test ? ' <span class="test-tag">TEST</span>' : '');
+
 // ---------- Install as app (PWA) ----------
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
@@ -275,6 +278,40 @@ function notifyRead(root = document) {
   return { notifyChannels: ids, notifyNumber: nums[0] || '', notifyPush: isPush ? (window.__pushSub || null) : null };
 }
 // ---------- Web push (2.17.0) ----------
+// 2.21.0: notice of new lunch rounds. The phone's notification address is shared with the order notifications,
+// so switching this off only removes it on the server; the browser's own subscription is left alone.
+const newRound = {
+  on: () => store.get('sammat_newround') === '1',
+  async subscription(create) {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub || !create) return sub;
+    const { publicKey } = await api('/api/pushtest/key');
+    return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64(publicKey) });
+  },
+  // Stores the address with the start page's current location/company filter
+  async send() {
+    const sub = await this.subscription(true);
+    await api('/api/newround/subscribe', 'POST', { subscription: sub.toJSON(),
+      locationId: Number(store.get('sammat_location')) || null, companyId: Number(store.get('sammat_company')) || null });
+  },
+  // Each time the app is opened, and when the filter changes
+  async sync() {
+    if (!this.on() || !pushSupported() || !pushStandalone() || Notification.permission !== 'granted') return;
+    try { await this.send(); } catch { /* switched off by the admin, or offline */ }
+  },
+  async enable() {
+    if ((await Notification.requestPermission()) !== 'granted') return;
+    await this.send();
+    store.set('sammat_newround', '1');
+  },
+  async disable() {
+    const sub = pushSupported() ? await this.subscription(false) : null;
+    if (sub) await api('/api/newround/unsubscribe', 'POST', { endpoint: sub.endpoint });
+    store.set('sammat_newround', '0');
+  }
+};
+window.addEventListener('load', () => newRound.sync());
 window.__pushSub = null;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const pushStandalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;

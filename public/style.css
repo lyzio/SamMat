@@ -226,6 +226,9 @@ input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(.8); }
 input[type="date"], input[type="datetime-local"] { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px;
   font: inherit; font-size: 1rem; background: var(--bg); color: var(--text); }
 input[type="date"]::-webkit-calendar-picker-indicator, input[type="datetime-local"]::-webkit-calendar-picker-indicator { filter: invert(.8); }
+.test-tag { font-family: var(--sans); font-size: .75rem; font-weight: 800; letter-spacing: .06em; color: var(--bg); background: var(--yellow);
+  border: 2px dashed var(--bg); padding: 1px 8px; border-radius: 6px; vertical-align: middle; white-space: nowrap; }
+#review .cta { margin-bottom: 14px; }
 .st { display: inline-block; font-size: .75rem; font-weight: 700; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
 .st.yes { background: rgba(5,196,107,.18); color: var(--green); }
 .st.wait { background: rgba(164,176,190,.15); color: var(--muted); }

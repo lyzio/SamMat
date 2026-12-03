@@ -72,6 +72,7 @@
     function infoHtml(r) {
       return `
         <div class="info" id="info">
+          ${r.test ? testTag(r) : ''}
           ${r.name ? `<span>${esc(r.placeName)}</span>` : ''}
           ${r.locationName ? `<span>📍 ${esc(r.locationName)}</span>` : ''}
           ${r.companyName ? `<span>🏢 ${esc(r.companyName)}</span>` : ''}

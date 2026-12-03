@@ -17,6 +17,8 @@
     <div class="topbar"><a href="/" class="logo">SamMat</a></div>
     <div id="locPick"></div>
     <div id="app"><div class="card"><p class="muted">…</p></div></div>
+    <div id="review"></div>
+    <div id="newround"></div>
     <div id="install"></div>
     <div class="foot"><a href="/integritet" data-sv="Integritet" data-en="Privacy">Integritet</a> · <a href="/admin">Admin</a></div>
   </div>
@@ -47,7 +49,7 @@
       const inviteHtml = invs.length ? invs.map((v) => `<p class="muted invite" style="margin:10px 0">💬 ${L('Gå med i gruppen', 'Join the group')} <a href="${esc(v.invite)}" target="_blank" rel="noopener">${esc(v.name || 'Signal')}</a> ${L('för att få notiser om öppnade lunchrundor samt aviseringar', 'to get notifications about opened lunch rounds and alerts')}</p>`).join('') : '';
       const item = (r) => `
         <a class="round-item ${r.isOpen ? '' : 'closed'}" href="/r/${esc(r.slug)}">
-          <h2>${esc(r.title)}${r.isToday ? '' : ` <span class="date-tag">${esc(dayWord(r.eventDate))}</span>`}</h2>
+          <h2>${esc(r.title)}${testTag(r)}${r.isToday ? '' : ` <span class="date-tag">${esc(dayWord(r.eventDate))}</span>`}</h2>
           <div class="info">
             ${r.name ? `<span>${esc(r.placeName)}</span>` : ''}
             ${locs.length && r.locationName && !sel ? `<span>📍 ${esc(r.locationName)}</span>` : ''}
@@ -73,6 +75,29 @@
              <a class="cta" href="/ny">+ ${L('Starta en sambeställning', 'Start a group order')}</a>
            </div>`;
       if (inviteHtml) appEl.insertAdjacentHTML('beforeend', inviteHtml);
+      document.getElementById('review').innerHTML = data.review ? `<a class="cta" href="/aret">🎉 ${L('Året som gått', 'Year in review')} ${data.review}</a>` : '';
+      renderNewRound(data.newRoundNotice, selName);
+    }
+
+    // 2.21.0: switch for a notice of new lunch rounds (only in the installed app)
+    let noticeArgs = [false, ''];
+    function renderNewRound(enabled, selName) {
+      noticeArgs = [enabled, selName];
+      const el = document.getElementById('newround');
+      if (!enabled) { el.innerHTML = ''; return; }
+      const box = (text, button) => { el.innerHTML = `<div class="card newround"><strong>🔔 ${L('Notis om nya lunchrundor', 'Notice of new lunch rounds')}</strong>
+        <p class="muted" style="margin:4px 0 0;font-size:.9rem">${text}</p>${button || ''}</div>`; };
+      const guide = `<a href="/guide/app">${L('Så här gör du', 'How to do it')}</a>`;
+      if (!pushStandalone() || !pushSupported()) return box(`${L('Spara SamMat som app på telefonen för att kunna slå på notiser.', 'Save SamMat as an app on your phone to be able to switch on notices.')} ${guide}`);
+      if (Notification.permission === 'denied') return box(L('Notiser är inte tillåtna. Slå på dem för SamMat i telefonens inställningar.', 'Notifications are not allowed. Turn them on for SamMat in the phone settings.'));
+      const on = newRound.on() && Notification.permission === 'granted';
+      box(on ? `${L('På', 'On')} – ${selName ? esc(selName) : L('alla rundor', 'every round')}.` : `${L('Av. Följer filtret ovan', 'Off. Follows the filter above')}: ${selName ? esc(selName) : L('alla rundor', 'every round')}.`,
+        `<button type="button" class="${on ? 'secondary ' : ''}small" id="nrBtn" style="margin-top:8px">${on ? L('Stäng av', 'Switch off') : L('Slå på', 'Switch on')}</button>`);
+      document.getElementById('nrBtn').onclick = async (e) => {
+        e.target.disabled = true;
+        try { await (on ? newRound.disable() : newRound.enable()); } catch (ex) { alert(ex.message); }
+        renderNewRound(...noticeArgs);
+      };
     }
 
     // Location and company pickers (each only when the admin has added any)
@@ -85,8 +110,8 @@
         ${list.map((x) => `<option value="${x.id}" ${String(x.id) === cur ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
       </select></label>` : '';
       el.innerHTML = `<div class="filters">${pick('loc', '📍', L('Ort', 'Location'), L('Alla orter', 'All locations'), locs, sel)}${pick('comp', '🏢', L('Företag', 'Company'), L('Alla företag', 'All companies'), comps, selC)}</div>`;
-      const l = document.getElementById('loc'); if (l) l.onchange = (e) => { store.set('sammat_location', e.target.value); load(false); };
-      const c = document.getElementById('comp'); if (c) c.onchange = (e) => { store.set('sammat_company', e.target.value); load(false); };
+      const l = document.getElementById('loc'); if (l) l.onchange = (e) => { store.set('sammat_location', e.target.value); newRound.sync(); load(false); };
+      const c = document.getElementById('comp'); if (c) c.onchange = (e) => { store.set('sammat_company', e.target.value); newRound.sync(); load(false); };
     }
 
     renderInstall(document.getElementById('install'));

@@ -131,6 +131,9 @@
       <div class="feature"><h3>Klistra in menyn</h3><p>Klistra in hela menyn på en gång, förhandsgranska och importera. Tillval och storlekar kan gälla bara vissa rätter.</p></div>
       <div class="feature"><h3>Avisering på valfritt sätt</h3><p>"Maten är här" via mejl, Signal, ntfy, SMS eller annat som admin lagt in (direkt eller via Apprise) – med valfritt pris per avisering.</p></div>
       <div class="feature"><h3>Webbnotis och orderkod</h3><p>Spara SamMat som app och få notis när maten är här eller när det är dags att betala – mejlet går alltid ändå. Varje order får en sexsiffrig kod som öppnar den igen från en annan enhet.</p></div>
+      <div class="feature"><h3>Notis om nya rundor</h3><p>Slå på i appen och få en notis när en ny lunchrunda startar, utan att beställa. Följer ort och företag. Admin slår på funktionen.</p></div>
+      <div class="feature"><h3>Året som gått</h3><p>Anonym statistik över vad som beställts blir en sammanfattning 20 december–30 januari. Inga namn eller adresser sparas, och den kan stängas av.</p></div>
+      <div class="feature"><h3>Testrunda</h3><p>Prova allt utan att störa: en testrunda märks TEST, når inga webhooks och räknas inte i statistiken. Kräver admin-PIN.</p></div>
       <div class="feature"><h3>Ingen inloggning</h3><p>Beställare anger bara namn och e-post. Rundor skyddas med en slumpad PIN, admin med en egen PIN.</p></div>
       <div class="feature"><h3>Swish utan avtal</h3><p>Privat-Swish via QR-kod och swish://-länk med förifyllt belopp och meddelande. Inget företagsavtal eller certifikat.</p></div>
       <div class="feature"><h3>Kvittopris</h3><p>Justera vad var och en ska betala efter kvittot innan betalningsmejlet går ut. Bocka av vem som swishat.</p></div>
@@ -219,6 +222,8 @@ networks:
     <p class="muted">SamMat sparar namn, e-post och beställning per runda. När rundan avslutas raderas allt med <code>secure_delete</code>, så att det inte ligger kvar i databasfilen.
       Rundor som är äldre än <code>PURGE_DAYS</code> dagar efter sitt datum raderas automatiskt. "Kom ihåg min beställning" är opt-in: e-posten sparas bara som en HMAC-nyckel,
       och på <code>/integritet</code> kan man låta SamMat glömma allt. Inga spårare och inga externa resurser – typsnitten serveras lokalt.</p>
+    <p class="muted">Anonym statistik (datum, ställe, rätt eller dryck och antal) sparas utan koppling till någon person och kan stängas av i <code>/admin</code>.
+      Slår man på notisen om nya lunchrundor sparas telefonens notisadress och filtret. Det raderas när man stänger av, med "Glöm mig" eller efter <code>FAVORITE_DAYS</code> dagar utan att appen öppnats.</p>
 
     <footer>
       SamMat är fri programvara under <a href="https://github.com/lyzio/SamMat/blob/master/LICENSE">GNU AGPL v3</a>. ·

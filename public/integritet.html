@@ -34,6 +34,10 @@
       ${i.notifyChannels ? `<p>Väljer du webbnotis sparas din webbläsares notisadress (som webbläsaren eller telefonen skapar) på din beställning. Den används bara för meddelandena "maten är här" och betalning, skickas aldrig vidare och raderas tillsammans med beställningen.</p>` : ''}
       ${i.notifyNumbers ? `<p>Väljer du ett aviseringssätt som kräver telefonnummer sparas numret bara på din beställning, används bara för meddelandet "maten är här" och raderas när beställningen eller rundan tas bort. Det skickas till den meddelandetjänst (Apprise) som installationen använder, aldrig vidare till webhooks eller ställets lista.</p>` : ''}
       <p>Länken för att ändra din beställning fungerar bara för den som har den. Den sparas i din webbläsare så att du hittar den igen.</p>
+      <h2>Anonym statistik</h2>
+      <p>Dagen efter en rundas datum sparas hur många av varje rätt och dryck som beställdes: rundans datum, ställets namn, namnet på rätten eller drycken och antalet. Inga namn, e-postadresser, telefonnummer, bilder, egna texter, företag, orter, storlekar eller tillval, och ingen koppling till en person eller beställning. Statistiken sparas tills vidare och visas som "Året som gått" 20 december–30 januari. Administratören kan stänga av den.</p>
+      <h2>Notis om nya lunchrundor</h2>
+      <p>Bara om du slår på den i appen. Då sparas telefonens notisadress, ditt filter för ort och företag och språket – inget namn och ingen e-post. Det raderas om du stänger av notisen, trycker "Glöm mig" nedan på samma telefon, eller inte har öppnat appen på ${i.favoriteDays} dagar.</p>
       <h2>"Kom ihåg min beställning"</h2>
       <p>Bara om du kryssar i rutan. Då sparas, per ställe:</p>
       <ul>
@@ -44,7 +48,7 @@
       <p>Nästa gång du skriver samma e-post <em>och</em> namn hos samma ställe föreslås samma beställning. Det sparas i ${i.favoriteDays} dagar efter
         din senaste beställning. Avkryssar du rutan när du beställer tas det bort för det stället.</p>
       <h2>Glöm mig</h2>
-      <p>Ta bort allt som är sparat för "kom ihåg" för din e-post, hos alla ställen:</p>`;
+      <p>Ta bort allt som är sparat för "kom ihåg" för din e-post, hos alla ställen, och notisen om nya rundor på den här telefonen:</p>`;
       const en = `
       <h1>What is stored?</h1>
       <h2>When you order</h2>
@@ -60,6 +64,10 @@
       ${i.notifyChannels ? `<p>If you choose web notifications, your browser's notification address (created by the browser or phone) is stored on your order. It is used only for the "food is here" and payment messages, never passed on, and deleted together with the order.</p>` : ''}
       ${i.notifyNumbers ? `<p>If you choose a notification option that needs a phone number, the number is stored only on your order, used only for the "food is here" message, and deleted when the order or the round is removed. It is sent to the messaging service (Apprise) this installation uses, never on to webhooks or the restaurant's list.</p>` : ''}
       <p>The link to change your order only works for whoever has it. It is saved in your browser so you can find it again.</p>
+      <h2>Anonymous statistics</h2>
+      <p>The day after a round's date, SamMat saves how many of each dish and drink were ordered: the round's date, the restaurant's name, the name of the dish or drink and the quantity. No names, e-mail addresses, phone numbers, photos, typed texts, companies, locations, sizes or add-ons, and no link to a person or an order. The statistics are kept until further notice and shown as "Year in review" from 20 December to 30 January. The administrator can switch them off.</p>
+      <h2>Notice of new lunch rounds</h2>
+      <p>Only if you switch it on in the app. Then the phone's notification address, your location and company filter and the language are stored – no name or e-mail. It is deleted if you switch the notice off, press "Forget me" below on the same phone, or have not opened the app for ${i.favoriteDays} days.</p>
       <h2>"Remember my order"</h2>
       <p>Only if you tick the box. Then, per place, it stores:</p>
       <ul>
@@ -70,7 +78,7 @@
       <p>Next time you enter the same e-mail <em>and</em> name at the same place, the same order is suggested. It is kept for ${i.favoriteDays} days after
         your latest order. Unticking the box when you order removes it for that place.</p>
       <h2>Forget me</h2>
-      <p>Remove everything stored for "remember" for your e-mail, at all places:</p>`;
+      <p>Remove everything stored for "remember" for your e-mail, at all places, and the new-round notice on this phone:</p>`;
       document.getElementById('app').innerHTML = L(sv, en) + `
       <form id="forget" class="row">
         <div><input id="email" type="email" required placeholder="${L('din@adress.se', 'you@example.com')}" autocomplete="email" /></div>
@@ -82,12 +90,17 @@
         'No tracking cookies. A cookie is only used by whoever manages a round (PIN login). Your browser remembers your name, e-mail and order links locally. Fonts and everything else load from this server.')}</p>
       <p class="muted">${L('SamMat är fri programvara', 'SamMat is free software')}: <a href="https://github.com/lyzio/SamMat">github.com/lyzio/SamMat</a>.</p>`;
       document.getElementById('email').value = store.get('sammat_email');
+      // A phone with the new-round notice on can be forgotten without an e-mail address
+      if (newRound.on()) document.getElementById('email').required = false;
       document.getElementById('forget').onsubmit = async (e) => {
         e.preventDefault();
         const out = document.getElementById('out');
         try {
-          const r = await api('/api/forget', 'POST', { email: document.getElementById('email').value.trim() });
-          out.innerHTML = `<p>✓ ${r.removed ? L(`Klart. ${r.removed} sparad${r.removed > 1 ? 'e beställningar' : ' beställning'} borttagen.`, `Done. ${r.removed} saved order${r.removed > 1 ? 's' : ''} removed.`)
+          let endpoint;
+          try { if (newRound.on() && pushSupported()) endpoint = ((await newRound.subscription(false)) || {}).endpoint; } catch { /* ignore */ }
+          const r = await api('/api/forget', 'POST', { email: document.getElementById('email').value.trim(), endpoint });
+          if (endpoint) store.set('sammat_newround', '0');
+          out.innerHTML = `<p>${r.notice ? L('✓ Notisen om nya rundor är borttagen.', '✓ The new-round notice is removed.') + '<br>' : ''}✓ ${r.removed ? L(`Klart. ${r.removed} sparad${r.removed > 1 ? 'e beställningar' : ' beställning'} borttagen.`, `Done. ${r.removed} saved order${r.removed > 1 ? 's' : ''} removed.`)
             : L('Klart. Det fanns inget sparat för den adressen.', 'Done. Nothing was stored for that address.')}</p>`;
           store.set('sammat_remember', '0');
         } catch (ex) {

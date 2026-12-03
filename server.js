@@ -246,6 +246,29 @@ function newCode(roundId) {
 }
 for (const x of db.prepare('SELECT id, round_id FROM orders WHERE code IS NULL').all()) db.prepare('UPDATE orders SET code = ? WHERE id = ?').run(newCode(x.round_id), x.id);
 
+// v2.21.0: test rounds, anonymous statistics (no link to a round, order or person) and the notice of new lunch rounds
+addCols('rounds', [['is_test', 'INTEGER NOT NULL DEFAULT 0'], ['stats_at', 'TEXT']]);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS stats (
+    event_date TEXT NOT NULL,   -- the round's date
+    restaurant TEXT NOT NULL,
+    item TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('dish', 'drink')),
+    qty INTEGER NOT NULL,
+    PRIMARY KEY (event_date, restaurant, item, kind)
+  );
+  CREATE TABLE IF NOT EXISTS push_subs (
+    endpoint TEXT PRIMARY KEY,
+    sub TEXT NOT NULL,          -- the browser's notification address and keys
+    location_id INTEGER,        -- the start page's filter; NULL = all
+    company_id INTEGER,
+    lang TEXT NOT NULL DEFAULT 'sv',
+    seen_at TEXT NOT NULL,      -- last time the app was opened
+    sent_at TEXT,               -- last notice, for at most one an hour
+    pending TEXT NOT NULL DEFAULT '[]'  -- round ids waiting for the hour to pass
+  );
+`);
+
 const splitDomains = (s) => String(s || '').split(',').map((d) => d.trim()).filter(Boolean);
 const listCompanies = () => db.prepare('SELECT id, name, domains FROM companies ORDER BY name COLLATE NOCASE').all()
   .map((c) => ({ ...c, domains: splitDomains(c.domains) }));
@@ -513,6 +536,7 @@ function publicRound(r) {
     foodEta: r.food_eta,
     closeAt: r.close_at,
     isOpen: Boolean(r.is_open),
+    test: Boolean(r.is_test),
     reminderAt: r.reminder_at,
     reminderSentAt: r.reminder_sent_at,
     confirm: Boolean(r.confirm),
@@ -598,6 +622,7 @@ function sweepPhotos() {
 
 // Delete a round and all its orders (names, e-mails, prices, photos)
 function endRound(id) {
+  countStats(id); // only does something if the round's date has passed and it is not yet counted
   for (const o of db.prepare('SELECT photo FROM orders WHERE round_id = ? AND photo IS NOT NULL').all(id)) dropPhoto(o.photo);
   db.transaction(() => {
     db.prepare('DELETE FROM orders WHERE round_id = ?').run(id);
@@ -861,6 +886,7 @@ app.get('/bekrafta/:token', page('bekrafta.html'));
 app.get('/integritet', page('integritet.html'));
 app.get('/pushtest', page('pushtest.html'));
 app.get('/guide/app', page('guide-app.html'));
+app.get('/aret', page('aret.html'));
 app.get('/photos/:file', (req, res) => {
   if (!PHOTO_FILE.test(req.params.file)) return res.status(404).end();
   res.set({ 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" });
@@ -887,7 +913,7 @@ app.get('/api/rounds', (req, res) => {
   const list = rounds.map((r) => publicRound({ ...r, name: tr.pick('round', r.id, 'name', r.name, langOf(req), flags) }));
   // 2.18.0: open Signal group invitations (from Signal webhooks) for the start page; the page filters them by location/company
   const invites = getHooks().filter((h) => h.format === 'signal' && h.invite).map((h) => ({ invite: h.invite, name: h.groupName || '', locations: h.locations || [], companies: h.companies || [] }));
-  res.json({ mailConfigured, locations: listLocations(), companies: listCompanies(), invites, rounds: list, ...autoFlag(flags) });
+  res.json({ mailConfigured, review: reviewYear(), newRoundNotice: noticeOn(), locations: listLocations(), companies: listCompanies(), invites, rounds: list, ...autoFlag(flags) });
 });
 
 const createLog = new Map(); // ip -> [timestamps]
@@ -938,6 +964,13 @@ app.post('/api/rounds', async (req, res) => {
   if (reminder.error) return res.status(400).json({ error: reminder.error });
   if (reminder.value && !mailConfigured) return res.status(400).json({ error: 'Mejl är inte konfigurerat – påminnelser går inte att skicka.' });
 
+  // Test round (2.21.0): needs the admin PIN
+  const test = Boolean(req.body.test);
+  if (test) {
+    if (!clean(req.body.adminPin, 20)) return res.status(401).json({ error: T(req, 'Ange admin-PIN för en testrunda.', 'Enter the admin PIN for a test round.') });
+    if (!pinOk({ ip: req.ip, body: { pin: req.body.adminPin } }, res, ADMIN_PIN)) return;
+  }
+
   let slug;
   do { slug = newSlug(); } while (db.prepare('SELECT 1 FROM rounds WHERE slug = ?').get(slug));
   const pin = newPin();
@@ -947,6 +980,7 @@ app.post('/api/rounds', async (req, res) => {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(slug, pin, name, placeId, swishNumber, creatorName, creatorEmail, foodEta, close.value, mailOrders ? 1 : 0,
     eventDate.value, reminder.value, confirm ? 1 : 0, payMode, sharedCost, sharedLabel, payRemindHours, companyId, langOf(req), maxOrders.value, offChannels, new Date().toISOString());
+  if (test) db.prepare('UPDATE rounds SET is_test = 1 WHERE id = ?').run(info.lastInsertRowid);
   recent.push(now);
   createLog.set(req.ip, recent);
 
@@ -954,6 +988,7 @@ app.post('/api/rounds', async (req, res) => {
   tr.sync({ roundId: r.id });
   grant(req, res, `round:${r.id}`);
   emit('round.created', r);
+  setImmediate(() => announceRound(r)); // never delays or breaks creating the round
   if (creatorEmail && mailConfigured) {
     const m = createdMail(r);
     sendMail({ to: creatorEmail, ...m }).catch((e) => console.error('Startmejl:', e.message));
@@ -1003,6 +1038,136 @@ app.post('/api/pushtest/send', async (req, res) => {
     res.json({ ok: true, status: r.statusCode, host });
   } catch (e) { res.status(502).json({ error: `Notistjänsten svarade ${e.statusCode || ''} ${String(e.body || e.message || '').slice(0, 160)}`.trim(), host }); }
 });
+
+// ---------- 2.21.0: anonymous statistics ----------
+// Saved once per round, when its date has passed (and always before it is deleted). No name, e-mail, company, location or free text.
+const statsOn = () => getSetting('stats_on', '1') === '1';
+function countStats(roundId) {
+  const r = getRoundById(roundId);
+  if (!r || r.stats_at || !r.event_date || r.event_date >= todayStr()) return;
+  const add = db.prepare(`INSERT INTO stats (event_date, restaurant, item, kind, qty) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(event_date, restaurant, item, kind) DO UPDATE SET qty = qty + excluded.qty`);
+  db.transaction(() => {
+    // Switched off or a test round: the round is marked as counted and nothing is saved
+    if (statsOn() && !r.is_test) {
+      for (const o of db.prepare(`SELECT item_name, extras FROM orders WHERE round_id = ? AND ${LIVE}`).all(r.id)) {
+        if (o.item_name) add.run(r.event_date, r.place_name, o.item_name, 'dish', 1);
+        let drinks = []; try { drinks = JSON.parse(o.extras || '[]'); } catch { /* ignore */ }
+        for (const d of drinks) if (d.name && d.qty > 0) add.run(r.event_date, r.place_name, d.name, 'drink', d.qty);
+      }
+    }
+    db.prepare('UPDATE rounds SET stats_at = ? WHERE id = ?').run(new Date().toISOString(), r.id);
+  })();
+}
+function countPastRounds() {
+  for (const { id } of db.prepare('SELECT id FROM rounds WHERE stats_at IS NULL AND event_date < ?').all(todayStr())) {
+    try { countStats(id); } catch (e) { console.error('Statistik:', e.message); }
+  }
+}
+
+// ---------- 2.21.0: Year in review, open 20 December to 30 January ----------
+const REVIEW_PARTS = ['dishes', 'places', 'when', 'drinks'];
+const reviewParts = () => { try { const l = JSON.parse(getSetting('review_parts', 'null')); return Array.isArray(l) ? l : REVIEW_PARTS; } catch { return REVIEW_PARTS; } };
+// The year being shown today, or null outside the period
+function reviewYear(today = todayStr()) {
+  const [y, m, d] = today.split('-').map(Number);
+  if (m === 12 && d >= 20) return y;
+  if (m === 1 && d <= 30) return y - 1;
+  return null;
+}
+app.get('/api/review', (req, res) => {
+  const year = reviewYear();
+  if (!year) return res.status(404).json({ error: T(req, 'Årets sammanfattning är öppen 20 december–30 januari.', 'The Year in review is open 20 December to 30 January.') });
+  countPastRounds();
+  const rows = db.prepare('SELECT * FROM stats WHERE event_date BETWEEN ? AND ?').all(`${year}-01-01`, `${year}-12-31`);
+  const top = (list, keyOf, n = 5) => {
+    const sum = new Map();
+    for (const x of list) { const k = JSON.stringify(keyOf(x)); sum.set(k, (sum.get(k) || 0) + x.qty); }
+    return [...sum].map(([k, qty]) => ({ ...JSON.parse(k), qty })).sort((a, b) => b.qty - a.qty || sv(a.name ?? a.key, b.name ?? b.key)).slice(0, n);
+  };
+  const dishes = rows.filter((x) => x.kind === 'dish');
+  const parts = reviewParts();
+  res.json({
+    year,
+    total: rows.reduce((n, x) => n + x.qty, 0),
+    ...(parts.includes('dishes') ? { dishes: top(dishes, (x) => ({ name: x.item, restaurant: x.restaurant })) } : {}),
+    ...(parts.includes('places') ? { places: top(rows, (x) => ({ name: x.restaurant })) } : {}),
+    // weekday 0 = Sunday, month 1-12
+    ...(parts.includes('when') && rows.length ? { weekday: top(rows, (x) => ({ key: new Date(x.event_date + 'T12:00:00Z').getUTCDay() }), 1)[0],
+      month: top(rows, (x) => ({ key: Number(x.event_date.slice(5, 7)) }), 1)[0] } : {}),
+    ...(parts.includes('drinks') ? { drinks: top(rows.filter((x) => x.kind === 'drink'), (x) => ({ name: x.item })) } : {})
+  });
+});
+
+// ---------- 2.21.0: notice of new lunch rounds (web push, no order or account needed) ----------
+const MAX_PUSH_SUBS = 2000;
+const NOTICE_GAP_MS = 3600000; // at most one notice per phone and hour
+const noticeOn = () => getSetting('newround_on', '0') === '1';
+const idIn = (table, v) => { const id = v ? toInt(v) : null; return id && db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id) ? id : null; };
+const noticeLog = new Map();
+function noticeRateOk(req) {
+  const now = Date.now(); const list = (noticeLog.get(req.ip) || []).filter((t) => t > now - 600000);
+  if (list.length >= 60) return false;
+  list.push(now); noticeLog.set(req.ip, list);
+  return true;
+}
+// Switch on, change the filter, or just "the app was opened" (renew = true: never creates a removed subscription again)
+app.post('/api/newround/subscribe', (req, res) => {
+  if (!noticeOn()) return res.status(403).json({ error: T(req, 'Notiser om nya rundor är avstängda.', 'Notices of new rounds are switched off.') });
+  if (!noticeRateOk(req)) return res.status(429).json({ error: T(req, 'För många försök. Vänta en stund.', 'Too many attempts. Wait a moment.') });
+  const sub = pushSubOk(req.body.subscription);
+  if (!sub) return res.status(400).json({ error: T(req, 'Notisadressen kan inte användas.', 'The notification address cannot be used.') });
+  const known = db.prepare('SELECT 1 FROM push_subs WHERE endpoint = ?').get(sub.endpoint);
+  if (!known && db.prepare('SELECT COUNT(*) AS n FROM push_subs').get().n >= MAX_PUSH_SUBS) return res.status(429).json({ error: T(req, 'Det går inte att lägga till fler just nu.', 'No more can be added right now.') });
+  db.prepare(`INSERT INTO push_subs (endpoint, sub, location_id, company_id, lang, seen_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET sub = excluded.sub, location_id = excluded.location_id, company_id = excluded.company_id, lang = excluded.lang, seen_at = excluded.seen_at`)
+    .run(sub.endpoint, JSON.stringify(sub), idIn('locations', req.body.locationId), idIn('companies', req.body.companyId), langOf(req), new Date().toISOString());
+  res.json({ ok: true });
+});
+app.post('/api/newround/unsubscribe', (req, res) => {
+  db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(clean(req.body.endpoint, 1500));
+  res.json({ ok: true });
+});
+// Same matching as the start page: no filter = every round; a round without location/company is for everyone
+const noticeFits = (s, r) => (!s.location_id || !r.location_id || s.location_id === r.location_id) && (!s.company_id || !r.company_id || s.company_id === r.company_id);
+function announceRound(r) {
+  try {
+    if (!noticeOn() || r.is_test) return;
+    const add = db.prepare('UPDATE push_subs SET pending = ? WHERE endpoint = ?');
+    db.transaction(() => {
+      for (const s of db.prepare('SELECT * FROM push_subs').all()) {
+        if (noticeFits(s, r)) add.run(JSON.stringify([...JSON.parse(s.pending), r.id]), s.endpoint);
+      }
+    })();
+    flushNotices().catch((e) => console.error('Rundnotis:', e.message));
+  } catch (e) { console.error('Rundnotis:', e.message); }
+}
+// Sends what is waiting to everyone whose hour has passed. Called at once for a new round and once a minute.
+async function flushNotices() {
+  if (!noticeOn()) return;
+  const cutoff = new Date(Date.now() - NOTICE_GAP_MS).toISOString();
+  const due = db.prepare("SELECT * FROM push_subs WHERE pending != '[]' AND (sent_at IS NULL OR sent_at <= ?)").all(cutoff);
+  const jobs = [];
+  for (const s of due) {
+    // Rounds that are gone, closed or turned into test rounds while waiting are not announced
+    const rounds = JSON.parse(s.pending).map(getRoundById).filter((r) => r && r.is_open && !r.is_test && noticeFits(s, r));
+    // Claimed before anything is sent, so the same round is never announced twice
+    db.prepare("UPDATE push_subs SET pending = '[]', sent_at = ? WHERE endpoint = ?").run(rounds.length ? new Date().toISOString() : s.sent_at, s.endpoint);
+    if (rounds.length) jobs.push({ s, rounds });
+  }
+  for (let i = 0; i < jobs.length; i += 20) {
+    await Promise.all(jobs.slice(i, i + 20).map(async ({ s, rounds }) => {
+      const one = rounds.length === 1 ? rounds[0] : null;
+      const body = one ? [one.name, one.place_name].filter(Boolean).join(' – ') : M(s.lang, `${rounds.length} nya lunchrundor`, `${rounds.length} new lunch rounds`);
+      try {
+        await pushTo({ notify_push: s.sub }, 'SamMat', body, one ? `/r/${one.slug}` : '/');
+      } catch (e) {
+        if (e.statusCode === 404 || e.statusCode === 410) db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(s.endpoint);
+        else console.error('Rundnotis:', e.statusCode || '', e.message);
+      }
+    }));
+  }
+}
 
 // Per-IP limit on new orders (spam protection): ORDER_LIMIT per 10 minutes, default 20
 const ORDER_LIMIT = Number(process.env.ORDER_LIMIT || 20);
@@ -1306,13 +1471,15 @@ app.post('/api/rounds/:slug/last', (req, res) => {
 // Forget everything remembered for an e-mail (all places)
 app.post('/api/forget', (req, res) => {
   const email = clean(req.body.email, 120).toLowerCase();
-  if (!isEmail(email)) return res.status(400).json({ error: 'Ange en giltig e-postadress.' });
-  const info = db.prepare('DELETE FROM favorites WHERE email_hash = ?').run(emailHash(email));
+  const endpoint = clean(req.body.endpoint, 1500); // 2.21.0: this phone's notice of new rounds
+  if (!isEmail(email) && (email || !endpoint)) return res.status(400).json({ error: 'Ange en giltig e-postadress.' });
+  const removed = email ? db.prepare('DELETE FROM favorites WHERE email_hash = ?').run(emailHash(email)).changes : 0;
+  const notice = endpoint ? db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(endpoint).changes : 0;
   try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
-  res.json({ ok: true, removed: info.changes });
+  res.json({ ok: true, removed, notice });
 });
 
-app.get('/api/info', (req, res) => res.json({ paidChannels: getChannels().filter((c) => c.active && c.price > 0).map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn || '', price: c.price })), notifyChannels: getChannels().some((c) => c.active), notifyNumbers: getChannels().some((c) => c.active && needsNumber(c)), favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), verifyOrders: VERIFY, translate: tr.provider, hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
+app.get('/api/info', (req, res) => res.json({ statsOn: statsOn(), newRoundNotice: noticeOn(), paidChannels: getChannels().filter((c) => c.active && c.price > 0).map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn || '', price: c.price })), notifyChannels: getChannels().some((c) => c.active), notifyNumbers: getChannels().some((c) => c.active && needsNumber(c)), favoriteDays: FAVORITE_DAYS, purgeDays: PURGE_DAYS, backupDays: BACKUP_DAYS, mailConfigured, createPin: Boolean(CREATE_PIN), verifyOrders: VERIFY, translate: tr.provider, hookPeople: getHooks().some((h) => h.people), photos: PHOTOS,
   createPinDigits: /^\d{4,8}$/.test(CREATE_PIN) ? CREATE_PIN.length : 0 }));
 
 // Check the start-a-round PIN before the form is filled in (same lockout as other PINs)
@@ -2183,6 +2350,7 @@ async function postHook(h, event, r, extra) {
 }
 
 function emit(event, r, extra) {
+  if (r.is_test) return; // test rounds send nothing to webhooks
   for (const h of getHooks()) {
     if (h.events && !h.events.includes(event)) continue;
     // Location filter: empty = all. Places without a location go to every hook.
@@ -2314,6 +2482,7 @@ app.delete('/api/admin/locations/:id', requireAdmin, (req, res) => {
   const id = toInt(req.params.id);
   db.transaction(() => {
     db.prepare('UPDATE places SET location_id = NULL WHERE location_id = ?').run(id);
+    db.prepare('UPDATE push_subs SET location_id = NULL WHERE location_id = ?').run(id);
     db.prepare('DELETE FROM locations WHERE id = ?').run(id);
   })();
   const hooks = getHooks().map((h) => ({ ...h, locations: (h.locations || []).filter((l) => l !== id) }));
@@ -2355,6 +2524,7 @@ app.delete('/api/admin/companies/:id', requireAdmin, (req, res) => {
   const id = toInt(req.params.id);
   db.transaction(() => {
     db.prepare('UPDATE rounds SET company_id = NULL WHERE company_id = ?').run(id);
+    db.prepare('UPDATE push_subs SET company_id = NULL WHERE company_id = ?').run(id);
     db.prepare('DELETE FROM companies WHERE id = ?').run(id);
   })();
   setSetting('webhooks', JSON.stringify(getHooks().map((h) => ({ ...h, companies: (h.companies || []).filter((c) => c !== id) }))));
@@ -2557,6 +2727,36 @@ app.post('/api/admin/rounds/:id/free', requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+// 2.21.0: test mark on an existing round
+app.post('/api/admin/rounds/:id/test', requireAdmin, (req, res) => {
+  db.prepare('UPDATE rounds SET is_test = ? WHERE id = ?').run(req.body.test ? 1 : 0, toInt(req.params.id));
+  res.json({ ok: true });
+});
+// 2.21.0: statistics, Year in review and the notice of new rounds
+const featureSettings = () => ({ statsOn: statsOn(), reviewParts: reviewParts(), reviewYear: reviewYear(), noticeOn: noticeOn(),
+  noticeCount: db.prepare('SELECT COUNT(*) AS n FROM push_subs').get().n });
+app.get('/api/admin/features', requireAdmin, (req, res) => res.json(featureSettings()));
+app.put('/api/admin/features', requireAdmin, (req, res) => {
+  const b = req.body;
+  if ('statsOn' in b) {
+    countPastRounds(); // rounds whose date passed under the old setting are handled by that setting
+    setSetting('stats_on', b.statsOn ? '1' : '0');
+  }
+  if (Array.isArray(b.reviewParts)) setSetting('review_parts', JSON.stringify(REVIEW_PARTS.filter((p) => b.reviewParts.includes(p))));
+  if ('noticeOn' in b) {
+    setSetting('newround_on', b.noticeOn ? '1' : '0');
+    if (!b.noticeOn) db.prepare("UPDATE push_subs SET pending = '[]'").run(); // subscriptions are kept, nothing old is sent later
+  }
+  res.json(featureSettings());
+});
+app.get('/api/admin/stats', requireAdmin, (req, res) => {
+  countPastRounds();
+  const years = db.prepare('SELECT DISTINCT substr(event_date, 1, 4) AS y FROM stats ORDER BY y DESC').all().map((x) => x.y);
+  const year = years.includes(String(req.query.year)) ? String(req.query.year) : (years[0] || null);
+  const rows = year ? db.prepare('SELECT event_date AS date, restaurant, item, kind, qty FROM stats WHERE event_date LIKE ? ORDER BY event_date').all(`${year}-%`) : [];
+  res.json({ years, year, rows });
+});
+
 // 2.16.2: an Apprise-style address (signal://host:port/...) is turned into http://host:port; only the origin counts for Signal
 function cleanChannelAddress(type, a) {
   a = String(a || '').trim();
@@ -2688,6 +2888,7 @@ function autoClose() {
 }
 
 function autoPurge() {
+  countPastRounds(); // statistics first, then the clean-up
   // Counted from the round's date, so a round set up weeks ahead isn't deleted early
   const cutoff = addDays(todayStr(), -PURGE_DAYS);
   for (const { id, slug } of db.prepare('SELECT id, slug FROM rounds WHERE event_date < ?').all(cutoff)) {
@@ -2697,6 +2898,8 @@ function autoPurge() {
   const favCut = new Date(Date.now() - FAVORITE_DAYS * 86400000).toISOString();
   const fav = db.prepare('DELETE FROM favorites WHERE updated_at < ?').run(favCut);
   if (fav.changes) console.log(`Rensning: ${fav.changes} sparade beställningar äldre än ${FAVORITE_DAYS} dagar raderade.`);
+  const subs = db.prepare('DELETE FROM push_subs WHERE seen_at < ?').run(favCut);
+  if (subs.changes) console.log(`Rensning: ${subs.changes} rundnotiser utan öppnad app på ${FAVORITE_DAYS} dagar raderade.`);
   tr.cleanup();
   const now = Date.now();
   for (const [t, s] of sessions) if (s.exp < now) sessions.delete(t);
@@ -2725,6 +2928,8 @@ autoPurge();
 autoBackup().catch((e) => console.error('Backup:', e.message));
 setInterval(() => autoBackup().catch((e) => console.error('Backup:', e.message)), 3600 * 1000).unref();
 setInterval(autoClose, 20 * 1000).unref();
+flushNotices().catch((e) => console.error('Rundnotis:', e.message));
+setInterval(() => flushNotices().catch((e) => console.error('Rundnotis:', e.message)), 60 * 1000).unref();
 setInterval(() => autoRemind().catch(() => {}), 30 * 1000).unref();
 setInterval(() => autoPayRemind().catch((e) => console.error('Betalpåminnelse:', e.message)), 60 * 1000).unref();
 setInterval(autoPurge, 3600 * 1000).unref();

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.21.0 – 2026-12-03
+- **Anonymous statistics.** When a round's date has passed, SamMat saves how many of each dish and drink were ordered: date, restaurant, name, quantity. No personal data and no link to a person or order. Only confirmed, not cancelled orders. Rounds already in the database are counted too. On by default; switched off and viewed in `/admin`.
+- **Year in review** at `/aret`, open 20 December to 30 January, with a link on the start page. The number of ordered items is always shown; the admin ticks which other parts to show.
+- **Test rounds.** "Testrunda" when starting a round (needs the admin PIN) or in `/admin`. Shows a TEST tag, sends no webhooks or new-round notices and is not counted. Mails and notification ways to orderers work as usual.
+- **Notice of new lunch rounds** in the installed app, without an order or account. Follows the location/company filter, at most one notice per phone and hour. Off by default; switched on in `/admin`.
+- Privacy page and the app guide updated. "Forget me" also removes the phone's new-round notice.
+- Fix: the organiser's page stopped loading halfway when mail was configured, so "The food is here", the payment mails and the settings were missing (since 2.20.0).
+- No new `.env` settings.
+
 ## 2.20.1 – 2026-12-02
 - Fix: the webhook "Add" button (and Save) in `/admin` did nothing once a notification channel existed, because the webhook list also picked up the channel rows. It now only reads the webhook rows. (The bug came with notification channels in 2.15.0.)
 
