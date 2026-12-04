@@ -37,16 +37,72 @@
         data = await api('/api/admin/overview');
       } catch (e) {
         document.getElementById('logout').hidden = true;
-        if (e.status === 401) pinLogin(el, { title: 'Admin', hint: L('Ställen, menyer och alla rundor.', 'Places, menus and all rounds.'), url: '/api/admin/login', onOk: init });
+        if (e.status === 401) await showLogin();
         else el.innerHTML = `<div class="card"><p class="error">${esc(e.message)}</p></div>`;
         return;
       }
       document.getElementById('logout').hidden = false;
-      el.innerHTML = '<div id="rounds"></div><div id="features"></div><div id="stats"></div><div id="places"></div><div id="translations"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="channels"></div><div id="mailtest"></div>';
+      el.innerHTML = '<div id="rounds"></div><div id="features"></div><div id="stats"></div><div id="places"></div><div id="translations"></div><div id="locations"></div><div id="companies"></div><div id="hooks"></div><div id="channels"></div><div id="mailtest"></div><div id="password"></div>';
+      renderPassword();
       renderRounds(); renderFeatures(); renderStats(); renderPlaces(); renderTranslations(); renderLocations(); renderCompanies(); renderMailTest(); renderHooks(); renderChannels();
       timer = setInterval(async () => {
-        try { data = await api('/api/admin/overview'); renderRounds(); } catch { /* ignore */ }
+        try { data = await api('/api/admin/overview'); renderRounds(); } catch (e) { if (e.status === 401) init(); } // logged out by a new password
       }, 15000);
+    }
+
+    // ---------- Password (2.22.0) ----------
+    const pwField = (id, label, auto) => `<label for="${id}">${label}</label><input id="${id}" type="password" autocomplete="${auto}" autocapitalize="off" spellcheck="false" required />`;
+    const pwUser = '<input type="text" name="username" value="admin" autocomplete="username" hidden />';
+    const pwNew = () => pwField('pwNew', L('Nytt lösenord (minst 12 tecken)', 'New password (at least 12 characters)'), 'new-password') +
+      pwField('pwAgain', L('Upprepa nytt lösenord', 'Repeat new password'), 'new-password');
+
+    // Sends a password form; onOk runs when the server has accepted it
+    function pwSubmit(form, url, body, onOk) {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const err = form.querySelector('.pwMsg');
+        err.innerHTML = '';
+        try {
+          if (form.querySelector('#pwAgain') && form.querySelector('#pwNew').value !== form.querySelector('#pwAgain').value) {
+            throw new Error(L('Lösenorden är inte lika.', 'The passwords do not match.'));
+          }
+          await api(url, 'POST', body());
+          await onOk();
+        } catch (ex) {
+          err.innerHTML = `<div class="error">${esc(ex.message)}</div>`;
+        }
+      };
+    }
+
+    async function showLogin() {
+      const setup = (await api('/api/auth')).setup;
+      const intro = setup
+        ? L('PIN-koden ersätts av ett lösenord. Välj ett för att fortsätta.', 'The PIN is replaced by a password. Choose one to continue.')
+        : L('Ställen, menyer och alla rundor.', 'Places, menus and all rounds.');
+      el.innerHTML = `<div class="card pin-card"><h1>${setup ? L('Välj lösenord', 'Choose a password') : 'Admin'}</h1><p class="muted">${intro}</p>
+        <form>${pwUser}${setup ? pwNew() : pwField('pwLogin', L('Lösenord', 'Password'), 'current-password')}
+          <div class="pwMsg"></div>
+          <button type="submit" class="primary">${setup ? L('Spara lösenordet', 'Save the password') : L('Logga in', 'Log in')}</button>
+        </form></div>`;
+      const form = el.querySelector('form');
+      form.querySelector('input[type=password]').focus();
+      if (setup) pwSubmit(form, '/api/admin/password', () => ({ password: form.querySelector('#pwNew').value }), init);
+      else pwSubmit(form, '/api/admin/login', () => ({ password: form.querySelector('#pwLogin').value }), init);
+    }
+
+    function renderPassword() {
+      const box = document.getElementById('password');
+      box.innerHTML = `<div class="card"><h2>${L('Adminlösenord', 'Admin password')}</h2>
+        <p class="muted">${L('Ett byte loggar ut alla andra som är inloggade som admin.', 'A change logs out everyone else who is logged in as admin.')}</p>
+        <form>${pwUser}${pwField('pwCurrent', L('Nuvarande lösenord', 'Current password'), 'current-password')}${pwNew()}
+          <div class="pwMsg"></div>
+          <button type="submit" class="primary">${L('Byt lösenord', 'Change password')}</button>
+        </form></div>`;
+      const form = box.querySelector('form');
+      pwSubmit(form, '/api/admin/password', () => ({ current: form.querySelector('#pwCurrent').value, password: form.querySelector('#pwNew').value }), () => {
+        form.reset();
+        form.querySelector('.pwMsg').innerHTML = `<p class="muted">${L('Lösenordet är bytt ✓', 'Password changed ✓')}</p>`;
+      });
     }
 
     async function reload() {

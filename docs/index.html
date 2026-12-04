@@ -133,8 +133,8 @@
       <div class="feature"><h3>Webbnotis och orderkod</h3><p>Spara SamMat som app och få notis när maten är här eller när det är dags att betala – mejlet går alltid ändå. Varje order får en sexsiffrig kod som öppnar den igen från en annan enhet.</p></div>
       <div class="feature"><h3>Notis om nya rundor</h3><p>Slå på i appen och få en notis när en ny lunchrunda startar, utan att beställa. Följer ort och företag. Admin slår på funktionen.</p></div>
       <div class="feature"><h3>Året som gått</h3><p>Anonym statistik över vad som beställts blir en sammanfattning 20 december–30 januari. Inga namn eller adresser sparas, och den kan stängas av.</p></div>
-      <div class="feature"><h3>Testrunda</h3><p>Prova allt utan att störa: en testrunda märks TEST, når inga webhooks och räknas inte i statistiken. Kräver admin-PIN.</p></div>
-      <div class="feature"><h3>Ingen inloggning</h3><p>Beställare anger bara namn och e-post. Rundor skyddas med en slumpad PIN, admin med en egen PIN.</p></div>
+      <div class="feature"><h3>Testrunda</h3><p>Prova allt utan att störa: en testrunda märks TEST, når inga webhooks och räknas inte i statistiken. Kräver adminlösenordet.</p></div>
+      <div class="feature"><h3>Ingen inloggning</h3><p>Beställare anger bara namn och e-post. Rundor skyddas med en slumpad PIN, admin med ett eget lösenord.</p></div>
       <div class="feature"><h3>Swish utan avtal</h3><p>Privat-Swish via QR-kod och swish://-länk med förifyllt belopp och meddelande. Inget företagsavtal eller certifikat.</p></div>
       <div class="feature"><h3>Kvittopris</h3><p>Justera vad var och en ska betala efter kvittot innan betalningsmejlet går ut. Bocka av vem som swishat.</p></div>
       <div class="feature"><h3>Gemensam kostnad</h3><p>Utkörning eller annat delas lika på alla. Ändras något i efterhand mejlas bara mellanskillnaden.</p></div>
@@ -179,7 +179,7 @@ sudo chown -R $(id -u):$(id -g) /opt/container-data/sammat
 # 3. Starta
 podman-compose -f sammat-compose.yaml up -d      # eller: docker compose -f sammat-compose.yaml up -d
 podman logs sammat</code></pre>
-    <p>Peka sedan din reverse proxy på <code>127.0.0.1:8102</code> (se <code>sammat.caddy</code>), gå till <code>/admin</code>, logga in med din admin-PIN och lägg in ställen och menyer.</p>
+    <p>Peka sedan din reverse proxy på <code>127.0.0.1:8102</code> (se <code>sammat.caddy</code>), gå till <code>/admin</code>, logga in (lösenordet för en ny installation står i <code>podman logs sammat</code>) och lägg in ställen och menyer.</p>
 
     <h3 style="margin-top:28px">Uppdatera</h3>
 <pre><code>podman-compose -f sammat-compose.yaml pull
@@ -201,7 +201,7 @@ networks:
     <h3 style="margin-top:28px">Inställningar (<code>sammat.env</code>)</h3>
     <table>
       <tr><th>Variabel</th><th>Betydelse</th></tr>
-      <tr><td><code>ADMIN_PIN</code></td><td>PIN för <code>/admin</code> (ställen, menyer, alla rundor). Minst 4 tecken.</td></tr>
+      <tr><td><code>ADMIN_PIN</code></td><td>Valfri, minst 4 tecken. Fungerar bara tills ett adminlösenord är valt i <code>/admin</code>. Glömt lösenordet: <code>podman exec sammat node reset-password.js</code> och läs <code>podman logs sammat</code>.</td></tr>
       <tr><td><code>PUBLIC_URL</code></td><td>Den publika adressen, används i länkar i mejl.</td></tr>
       <tr><td><code>SMTP_HOST</code>, <code>SMTP_PORT</code>, <code>SMTP_USER</code>, <code>SMTP_PASS</code></td><td>SMTP för mejl (valfritt). Port 465 = TLS, annars STARTTLS.</td></tr>
       <tr><td><code>MAIL_FROM</code></td><td>Avsändare, t.ex. <code>SamMat &lt;sammat@example.com&gt;</code>. Måste vara verifierad hos mejltjänsten.</td></tr>

@@ -15,7 +15,7 @@ ENV NODE_ENV=production \
     DB_PATH=/app/data/sammat.db \
     TZ=Europe/Stockholm
 COPY --from=build /app/node_modules ./node_modules
-COPY package.json server.js ./
+COPY package.json server.js reset-password.js ./
 COPY lib ./lib
 COPY public ./public
 LABEL org.opencontainers.image.title="Sammat" \

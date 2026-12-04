@@ -18,6 +18,7 @@ const { createTranslator } = require('./lib/translate');
 const Database = require('better-sqlite3');
 const QRCode = require('qrcode');
 const webpush = require('web-push');
+const adminPass = require('./lib/adminpass');
 const nodemailer = require('nodemailer');
 
 // ---------- Config ----------
@@ -41,10 +42,8 @@ const PHOTOS = !/^(0|false|off|no)$/i.test(String(process.env.PHOTOS ?? '1').tri
 const BACKUP_DAYS = Number(process.env.BACKUP_DAYS ?? 7);                 // daily backup kept this many days; 0 = off // "same as last time" is kept this long after the last order
 const SESSION_HOURS = 24;
 
-if (ADMIN_PIN.length < 4 || ADMIN_PIN === 'CHANGE_ME') {
-  console.error('ADMIN_PIN saknas eller är kortare än 4 tecken. Sätt ADMIN_PIN=0042 (eller annat) i sammat.env.');
-  process.exit(1);
-}
+// 2.22.0: the PIN is only used until an admin password has been chosen
+const PIN_USABLE = ADMIN_PIN.length >= 4 && ADMIN_PIN !== 'CHANGE_ME';
 
 // ---------- Mail ----------
 const SMTP = {
@@ -290,6 +289,12 @@ const companyIdOr = (v) => { const id = v ? toInt(v) : null; return id && db.pre
 const getSetting = (k, d = null) => { const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(k); return r ? r.value : d; };
 const setSetting = (k, v) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
 if (!getSetting('hash_salt')) setSetting('hash_salt', crypto.randomBytes(32).toString('hex'));
+// New install without a PIN: make a password and show it once in the log
+if (!adminPass.hasPassword(db) && !PIN_USABLE) {
+  const first = adminPass.generate();
+  adminPass.save(db, first);
+  console.log(`SamMat: admin password for /admin: ${first}  (change it after logging in)`);
+}
 const emailHash = (email) => crypto.createHmac('sha256', getSetting('hash_salt')).update(String(email).trim().toLowerCase()).digest('hex');
 db.exec("UPDATE rounds SET event_date = substr(created_at, 1, 10) WHERE event_date IS NULL");
 
@@ -727,7 +732,11 @@ const ERR_EN = {
   'Mejl är inte konfigurerat.': 'Mail is not configured.',
   'Mejl är inte konfigurerat – påminnelser går inte att skicka.': 'Mail is not configured – reminders cannot be sent.',
   'Mejl är inte konfigurerat på servern.': 'Mail is not configured on the server.',
-  'Logga in med admin-PIN.': 'Log in with the admin PIN.',
+  'Logga in med adminlösenordet.': 'Log in with the admin password.',
+  'Fel lösenord.': 'Wrong password.',
+  'Fel nuvarande lösenord.': 'Wrong current password.',
+  'Lösenordet måste ha minst 12 tecken.': 'The password must be at least 12 characters.',
+  'Lösenordet får ha högst 128 tecken.': 'The password can be at most 128 characters.',
   'Ingen e-post angiven för rundan. Lägg till den under Inställningar.': 'No e-mail set for the round. Add it under Settings.',
   'Företaget finns redan.': 'The company already exists.',
   'För många felaktiga försök. Vänta 15 minuter.': 'Too many wrong attempts. Wait 15 minutes.',
@@ -779,6 +788,7 @@ app.use((req, res, next) => {
 const sessions = new Map(); // token -> { exp, scopes:Set }
 const ipFails = new Map(); // ip -> { count, until }
 const roundFails = new Map(); // roundId -> { count, until }
+const adminFails = new Map(); // ip -> { count, until }, admin password only
 const COOKIE = 'sammat_auth';
 
 function parseCookies(req) {
@@ -807,6 +817,7 @@ function grant(req, res, scope) {
     sessions.set(token, s);
   }
   s.scopes.add(scope);
+  if (scope === 'admin') s.adminVer = adminPass.version(db);
   s.exp = Date.now() + SESSION_HOURS * 3600 * 1000;
   res.cookie(COOKIE, token, {
     httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production',
@@ -814,11 +825,14 @@ function grant(req, res, scope) {
   });
 }
 
-const isAdmin = (req) => Boolean(getSession(req)?.scopes.has('admin'));
-const canManage = (req, r) => { const s = getSession(req); return Boolean(s && (s.scopes.has('admin') || s.scopes.has(`round:${r.id}`))); };
+// An admin login ends when the password is changed or reset (also by reset-password.js, another process)
+const adminSession = (s) => Boolean(s?.scopes.has('admin') && s.adminVer === adminPass.version(db));
+const setupSession = (s) => Boolean(s?.scopes.has('admin-setup') && !adminPass.hasPassword(db));
+const isAdmin = (req) => adminSession(getSession(req));
+const canManage = (req, r) => { const s = getSession(req); return Boolean(s && (adminSession(s) || s.scopes.has(`round:${r.id}`))); };
 
 function requireAdmin(req, res, next) {
-  if (!isAdmin(req)) return res.status(401).json({ error: 'Logga in med admin-PIN.' });
+  if (!isAdmin(req)) return res.status(401).json({ error: 'Logga in med adminlösenordet.' });
   next();
 }
 
@@ -859,11 +873,26 @@ function pinOk(req, res, expected, roundId) {
   return true;
 }
 
+// Checks the admin password with its own lock: 5 wrong tries per IP block 15 minutes
+function adminTry(req, res, ok, wrong = 'Fel lösenord.') {
+  if (locked(adminFails, req.ip)) {
+    res.status(429).json({ error: 'För många felaktiga försök. Vänta 15 minuter.' });
+    return false;
+  }
+  if (!ok()) {
+    fail(adminFails, req.ip, 5);
+    res.status(401).json({ error: wrong });
+    return false;
+  }
+  adminFails.delete(req.ip);
+  return true;
+}
+
 app.get('/healthz', (req, res) => res.type('text').send('ok'));
 
 app.get('/api/auth', (req, res) => {
   const s = getSession(req);
-  res.json({ admin: Boolean(s?.scopes.has('admin')) });
+  res.json({ admin: adminSession(s), setup: setupSession(s) });
 });
 
 app.post('/api/logout', (req, res) => {
@@ -964,11 +993,13 @@ app.post('/api/rounds', async (req, res) => {
   if (reminder.error) return res.status(400).json({ error: reminder.error });
   if (reminder.value && !mailConfigured) return res.status(400).json({ error: 'Mejl är inte konfigurerat – påminnelser går inte att skicka.' });
 
-  // Test round (2.21.0): needs the admin PIN
+  // Test round (2.21.0): needs the admin password
   const test = Boolean(req.body.test);
   if (test) {
-    if (!clean(req.body.adminPin, 20)) return res.status(401).json({ error: T(req, 'Ange admin-PIN för en testrunda.', 'Enter the admin PIN for a test round.') });
-    if (!pinOk({ ip: req.ip, body: { pin: req.body.adminPin } }, res, ADMIN_PIN)) return;
+    if (!adminPass.hasPassword(db)) return res.status(400).json({ error: T(req, 'Välj först ett adminlösenord i /admin.', 'Choose an admin password in /admin first.') });
+    const given = String(req.body.adminPassword ?? '');
+    if (!given) return res.status(401).json({ error: T(req, 'Ange adminlösenordet för en testrunda.', 'Enter the admin password for a test round.') });
+    if (!adminTry(req, res, () => adminPass.verify(db, given))) return;
   }
 
   let slug;
@@ -2361,7 +2392,7 @@ function emit(event, r, extra) {
   }
 }
 
-// ---------- Site admin (ADMIN_PIN): places, menus, all rounds ----------
+// ---------- Site admin: places, menus, all rounds ----------
 // New or changed menu texts and place notes are translated after the save
 app.use('/api/admin', (req, res, next) => {
   if (req.method !== 'GET' && /^\/(places|menu|options|sizes)(\/|$)/.test(req.path)) {
@@ -2389,8 +2420,25 @@ app.put('/api/admin/translations', requireAdmin, (req, res) => {
 app.post('/api/admin/translations/all', requireAdmin, async (req, res) => {
   res.json(await tr.sync()); // menus and running rounds
 });
+// Until a password is chosen the PIN logs in, but only to choose one
 app.post('/api/admin/login', (req, res) => {
-  if (!pinOk(req, res, ADMIN_PIN)) return;
+  const given = String(req.body.password ?? '');
+  const setup = !adminPass.hasPassword(db);
+  if (!adminTry(req, res, () => (setup ? PIN_USABLE && safeEqual(clean(given, 128), ADMIN_PIN) : adminPass.verify(db, given)))) return;
+  grant(req, res, setup ? 'admin-setup' : 'admin');
+  res.json({ ok: true, setup });
+});
+
+app.post('/api/admin/password', (req, res) => {
+  const s = getSession(req);
+  const setup = setupSession(s);
+  if (!setup && !adminSession(s)) return res.status(401).json({ error: 'Logga in med adminlösenordet.' });
+  if (!setup && !adminTry(req, res, () => adminPass.verify(db, String(req.body.current ?? '')), 'Fel nuvarande lösenord.')) return;
+  const next = String(req.body.password ?? '');
+  if (adminPass.length(next) < adminPass.MIN) return res.status(400).json({ error: 'Lösenordet måste ha minst 12 tecken.' });
+  if (adminPass.length(next) > adminPass.MAX) return res.status(400).json({ error: 'Lösenordet får ha högst 128 tecken.' });
+  adminPass.save(db, next); // new version: every other admin login ends
+  s.scopes.delete('admin-setup');
   grant(req, res, 'admin');
   res.json({ ok: true });
 });

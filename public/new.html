@@ -186,9 +186,9 @@
           <p class="muted" style="margin:6px 0 0;font-size:.82rem">${L('Med e-post får du också länkarna och PIN-koden mejlade.', 'With an e-mail you also get the links and the PIN code by mail.')}</p>` : ''}
 
           <label class="check"><input type="checkbox" id="test" />
-            <span>${L('Testrunda', 'Test round')} <span class="muted">(${L('märks TEST, inga webhooks eller rundnotiser, räknas inte i statistiken – kräver admin-PIN', 'tagged TEST, no webhooks or new-round notices, not counted in statistics – needs the admin PIN')})</span></span></label>
-          <div id="testPinWrap" hidden><label for="testPin">${L('Admin-PIN', 'Admin PIN')}</label>
-            <input id="testPin" type="password" inputmode="numeric" autocomplete="off" maxlength="20" /></div>
+            <span>${L('Testrunda', 'Test round')} <span class="muted">(${L('märks TEST, inga webhooks eller rundnotiser, räknas inte i statistiken – kräver adminlösenordet', 'tagged TEST, no webhooks or new-round notices, not counted in statistics – needs the admin password')})</span></span></label>
+          <div id="testPinWrap" hidden><label for="testPin">${L('Adminlösenord', 'Admin password')}</label>
+            <input id="testPin" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" /></div>
 
           <div id="err"></div>
           <button type="submit" class="primary" id="go">${L('Starta', 'Start')}</button>
@@ -249,7 +249,7 @@
         const body = {
           createPin: createPinValue || undefined,
           test: $('test').checked,
-          adminPin: $('test').checked ? $('testPin').value.trim() : undefined,
+          adminPassword: $('test').checked ? $('testPin').value : undefined,
           placeId: Number($('place').value),
           name: $('name').value.trim(),
           creatorName: $('creator').value.trim(),

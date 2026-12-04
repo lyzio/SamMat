@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.22.0 – 2026-12-04
+- **Admin password instead of the admin PIN.** At least 12 characters, chosen in `/admin`, stored as a scrypt hash. `ADMIN_PIN` works until a password is chosen.
+- **Reset:** `podman exec sammat node reset-password.js` writes a new password to the container log.
+- A change or reset logs out all other admin logins.
+- Five wrong admin password tries block an address for 15 minutes.
+- `ADMIN_PIN` is now optional: a new install without it writes a random password to the log.
+- Test rounds ask for the admin password.
+
 ## 2.21.0 – 2026-12-03
 - **Anonymous statistics.** When a round's date has passed, SamMat saves how many of each dish and drink were ordered: date, restaurant, name, quantity. No personal data and no link to a person or order. Only confirmed, not cancelled orders. Rounds already in the database are counted too. On by default; switched off and viewed in `/admin`.
 - **Year in review** at `/aret`, open 20 December to 30 January, with a link on the start page. The number of ordered items is always shown; the admin ticks which other parts to show.
