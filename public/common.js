@@ -56,6 +56,8 @@ document.addEventListener('DOMContentLoaded', () => {
   if (existing) existing.after(info); else host.appendChild(info);
 });
 
+// 2.23.0: shown wherever payment is asked after the organiser has changed the Swish number
+const swishChangedBox = (changed) => (changed ? `<div class="error"><strong>${L('Obs! Swish-numret har ändrats. Kontrollera med arrangören innan du betalar.', 'Note: the Swish number has been changed. Check with the organiser before you pay.')}</strong></div>` : '');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // Shown once per page, only when the page actually has machine-translated text

@@ -68,6 +68,7 @@
     async function fetchData() {
       try {
         data = await api(`${base}/manage`);
+        if (data.ended) { showEnded(); return false; }
         return true;
       } catch (e) {
         clearInterval(timer);
@@ -87,6 +88,7 @@
       el.innerHTML = `
         <div id="head"></div>
         <div id="orders"></div>
+        <div id="deleted"></div>
         <div id="feebox"></div>
         <div id="mail"></div>
         <div id="settings"></div>`;
@@ -97,7 +99,7 @@
 
     function renderAll() {
       document.title = `SamMat – ${data.round.title}`;
-      renderHead(); renderOrders(); renderFeeBox(); renderMail(); renderSettings();
+      renderHead(); renderOrders(); renderDeleted(); renderFeeBox(); renderMail(); renderSettings();
     }
 
     async function refresh(force) {
@@ -106,7 +108,36 @@
       const box = document.getElementById('orders');
       const typing = box.contains(document.activeElement) && document.activeElement.matches('input');
       if (force === true || !typing) renderOrders();
+      renderDeleted();
       updateCounts();
+    }
+
+    // ---------- 2.23.0: ended round and deleted orders can be restored until the clean-up ----------
+    function showEnded() {
+      clearInterval(timer);
+      const r = data.round;
+      document.title = `SamMat – ${r.title}`;
+      document.getElementById('logout').hidden = false;
+      el.innerHTML = `<div class="card"><h1>${L('Rundan är avslutad', 'The round has ended')}</h1>
+        <p><strong>${esc(r.title)}</strong> · ${r.orderCount} ${L('beställningar', 'orders')}</p>
+        <p class="muted">${L(`Den syns inte för någon annan och länkarna fungerar inte. Du kan återställa den fram till att den rensas ${esc(dayWord(r.deleteOn))}. Därefter raderas allt för gott.`,
+          `Nobody else can see it and the links do not work. You can restore it until it is cleaned up ${esc(dayWord(r.deleteOn))}. After that everything is deleted for good.`)}</p>
+        <button data-restore-round>↺ ${L('Återställ rundan', 'Restore the round')}</button>
+        <p style="margin-top:16px"><a href="/">${L('Till startsidan', 'To the start page')}</a></p></div>`;
+    }
+
+    function renderDeleted() {
+      const box = document.getElementById('deleted');
+      const list = data.deleted || [];
+      const open = box.querySelector('details')?.open;
+      if (!list.length) { box.innerHTML = ''; return; }
+      box.innerHTML = `<div class="card no-print"><details ${open ? 'open' : ''}>
+        <summary><strong>${L('Borttagna', 'Deleted')} (${list.length})</strong></summary>
+        <p class="muted" style="font-size:.85rem">${L(`Räknas inte med någonstans. Kan återställas tills rundan rensas ${esc(dayWord(data.round.deleteOn))}.`, `Not counted anywhere. Can be restored until the round is cleaned up ${esc(dayWord(data.round.deleteOn))}.`)}</p>
+        ${list.map((o) => `<div class="row" style="align-items:center;margin-top:8px">
+          <div style="flex:1;min-width:200px">${NR(o)}${esc(o.customer_name)} – ${esc(o.item_name)} <span class="muted">${o.total_price} kr${o.paid_amount ? ` · ${L('betalt', 'paid')} ${o.paid_amount} kr` : ''}</span></div>
+          <button class="secondary small" data-undelete="${o.ref}" style="flex:0 0 auto">↺ ${L('Återställ', 'Restore')}</button></div>`).join('')}
+      </details></div>`;
     }
 
     // ---------- Head: status, link, PIN, open/close, end ----------
@@ -139,7 +170,7 @@
           <p class="muted" style="margin:10px 0 0">${L('PIN-kod för att hantera', 'PIN code to manage')}: <strong class="pin-inline">${esc(r.pin)}</strong></p>
           <div class="row" style="margin-top:16px">
             <button class="secondary" data-toggle style="flex:0 0 auto">${r.isOpen ? L('Stäng beställningar', 'Close ordering') : L('Öppna igen', 'Reopen')}</button>
-            <button class="danger" data-end style="flex:0 0 auto">${L('Avsluta runda &amp; radera', 'End round &amp; delete')}</button>
+            <button class="danger" data-end style="flex:0 0 auto">${L('Avsluta rundan', 'End the round')}</button>
           </div>
         </div>`;
     }
@@ -412,7 +443,7 @@
               <input id="sEmail" type="email" maxlength="120" value="${esc(r.creatorEmail)}" />
               ${data.mailConfigured ? `<label class="check"><input type="checkbox" id="sMail" ${r.mailOrders ? 'checked' : ''} />
                 <span>${L('Mejla orderlistan till mig när beställningen stängs', 'Mail me the order list when ordering closes')}${r.ordersMailedAt ? ` <span class="muted">(${L('skickad', 'sent')} ${hm(r.ordersMailedAt)})</span>` : ''}</span></label>` : ''}
-              <p class="muted" style="font-size:.82rem">${L('Swish-numret gäller betalningssidan och nya betalningsmejl direkt. Beställningarna ligger kvar.', 'The Swish number applies to the payment page and new payment mails right away. The orders stay.')}</p>
+              <p class="muted" style="font-size:.82rem">${L('Swish-numret gäller betalningssidan och nya betalningsmejl direkt. Beställningarna ligger kvar.', 'The Swish number applies to the payment page and new payment mails right away. The orders stay.')} ${r.swishChanged ? L('Numret har ändrats: de som ska betala ser en varning.', 'The number has been changed: those who are to pay see a warning.') : L('Om du byter nummer ser de som ska betala en varning.', 'If you change the number, those who are to pay see a warning.')}</p>
               <div id="setErr"></div>
               <button type="submit" style="margin-top:8px">${L('Spara', 'Save')}</button>
             </form>
@@ -479,6 +510,14 @@
         await api(`${base}/orders/${t.dataset.approve}/approve`, 'PATCH', {});
         return refresh();
       }
+      if (t.dataset.restoreRound !== undefined) {
+        await api(`${base}/restore`, 'POST', {});
+        return init();
+      }
+      if (t.dataset.undelete) {
+        await api(`${base}/orders/${t.dataset.undelete}/undelete`, 'PATCH', {});
+        return refresh(true);
+      }
       if (t.dataset.restore) {
         await api(`${base}/orders/${t.dataset.restore}/restore`, 'PATCH', {});
         return refresh();
@@ -489,15 +528,14 @@
       }
       if (t.dataset.end !== undefined) {
         const unpaid = active().filter((o) => o.outstanding > 0).length;
-        if (!confirm(L(`Avsluta rundan?\n\nAlla ${data.orders.length} beställningar raderas permanent, med namn och e-postadresser. Betalningslänkarna slutar fungera.`, `End the round?\n\nAll ${data.orders.length} orders are deleted permanently, with names and e-mail addresses. The payment links stop working.`) + (unpaid ? L(`\n\nOBS: ${unpaid} är inte markerade som swishade.`, `\n\nNote: ${unpaid} are not marked as paid.`) : ''))) return;
+        if (!confirm(L(`Avsluta rundan?\n\nAlla ${data.orders.length} beställningar döljs för alla och betalningslänkarna slutar fungera. Du kan återställa rundan på den här sidan fram till att den rensas ${dayWord(data.round.deleteOn)}.`, `End the round?\n\nAll ${data.orders.length} orders are hidden from everyone and the payment links stop working. You can restore the round on this page until it is cleaned up ${dayWord(data.round.deleteOn)}.`) + (unpaid ? L(`\n\nOBS: ${unpaid} är inte markerade som swishade.`, `\n\nNote: ${unpaid} are not marked as paid.`) : ''))) return;
         await api(`${base}/end`, 'POST', {});
-        clearInterval(timer);
-        el.innerHTML = `<div class="card"><h1>${L('Rundan är avslutad', 'The round has ended')}</h1><p class="muted">${L('Allt är raderat. Tack för att du höll i den!', 'Everything is deleted. Thanks for running it!')}</p><a class="cta" href="/">${L('Till startsidan', 'To the start page')}</a></div>`;
+        await fetchData(); // shows the ended view with the restore button
         return;
       }
       if (t.dataset.del) {
         const o = data.orders.find((x) => x.ref === Number(t.dataset.del));
-        if (!confirm(L(`Ta bort ${NR(o)}${o.customer_name}?`, `Delete ${NR(o)}${o.customer_name}?`))) return;
+        if (!confirm(L(`Ta bort ${NR(o)}${o.customer_name}?\n\nDu kan återställa den under "Borttagna".`, `Delete ${NR(o)}${o.customer_name}?\n\nYou can restore it under "Deleted".`))) return;
         await api(`${base}/orders/${o.ref}`, 'DELETE');
         return refresh();
       }

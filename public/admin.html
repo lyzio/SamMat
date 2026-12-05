@@ -220,7 +220,19 @@
             <thead><tr><th>${L('Runda', 'Round')}</th><th>${L('Skapad av', 'Created by')}</th><th>Status</th><th class="r">${L('Best.', 'Orders')}</th><th>PIN</th><th>${L('Datum', 'Date')}</th><th></th></tr></thead>
             <tbody>${rows}</tbody></table></div>
             <p class="muted" style="font-size:.8rem">${L('Testrunda: inga webhooks eller rundnotiser och räknas inte i statistiken. Märker du en runda som test efter att datumet passerat ligger redan räknade rader kvar – de har ingen koppling till rundan.', 'Test round: no webhooks or new-round notices, and not counted in statistics. If you mark a round as a test after its date has passed, rows already counted remain – they have no link to the round.')}</p>` : `<p class="muted">${L('Inga rundor just nu.', 'No rounds right now.')}</p>`}
-        </div>`;
+        </div>${endedHtml()}`;
+    }
+
+    // 2.23.0: ended rounds can be restored until the clean-up
+    function endedHtml() {
+      const list = data.endedRounds || [];
+      if (!list.length) return '';
+      return `<div class="card"><h2>${L('Avslutade rundor', 'Ended rounds')} <span class="muted">(${list.length})</span></h2>
+        ${list.map((r) => `<div class="row" style="align-items:center;margin-top:8px">
+          <div style="flex:1;min-width:200px"><strong>${esc(r.title)}</strong> · ${esc(r.creatorName)} · ${r.orderCount} ${L('beställningar', 'orders')}
+            <div class="muted" style="font-size:.8rem">${esc(dayWord(r.eventDate))} · ${L('raderas för gott', 'deleted for good')} ${esc(dayWord(r.deleteOn))}</div></div>
+          <button class="secondary small" data-restore-round="${esc(r.slug)}" style="flex:0 0 auto">↺ ${L('Återställ', 'Restore')}</button></div>`).join('')}
+      </div>`;
     }
 
     // ---------- 2.21.0: statistics switch, Year in review, notice of new rounds ----------
@@ -422,7 +434,8 @@
         await reload();
       });
       $('delPlace').onclick = act(async () => {
-        if (!confirm(L(`Ta bort "${cur.name}" med hela menyn?`, `Delete "${cur.name}" with its whole menu?`))) return;
+        const gone = (data.endedRounds || []).filter((r) => r.placeId === cur.id).length;
+        if (!confirm(L(`Ta bort "${cur.name}" med hela menyn?`, `Delete "${cur.name}" with its whole menu?`) + (gone ? L(`\n\n${gone} avslutade rundor härifrån raderas då för gott.`, `\n\n${gone} ended rounds from this place are then deleted for good.`) : ''))) return;
         await api(`/api/admin/places/${selectedPlace}`, 'DELETE');
         selectedPlace = null;
         await reload();
@@ -707,8 +720,11 @@
         hooks = null; await reload(); renderHooks();
         return;
       }
-      if (t.dataset.endRound) {
-        if (!confirm(L(`Avsluta "${t.dataset.title}"? ${t.dataset.count} beställningar raderas permanent.`, `End "${t.dataset.title}"? ${t.dataset.count} orders are deleted permanently.`))) return;
+      if (t.dataset.restoreRound) {
+        await api(`/api/rounds/${t.dataset.restoreRound}/restore`, 'POST', {});
+        await reload();
+      } else if (t.dataset.endRound) {
+        if (!confirm(L(`Avsluta "${t.dataset.title}"? ${t.dataset.count} beställningar döljs för alla. Rundan kan återställas tills den rensas.`, `End "${t.dataset.title}"? ${t.dataset.count} orders are hidden from everyone. The round can be restored until it is cleaned up.`))) return;
         await api(`/api/admin/rounds/${t.dataset.endRound}/end`, 'POST', {});
         await reload();
       } else if (t.dataset.editMenu) {

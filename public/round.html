@@ -550,6 +550,7 @@
           ${p ? `<div class="muted" style="margin-top:4px">${L('Till', 'To')}: ${esc(p.swishNumber)} · ${L('Meddelande', 'Message')}: ”${esc(p.swishMessage)}”</div>` : ''}
         </div>
         ${p ? `
+          ${swishChangedBox(p.swishChanged)}
           ${isMobile ? '' : `<div class="qr">${p.qrSvg}</div><p class="muted center">${L('Skanna med Swish-appen', 'Scan with the Swish app')}</p>`}
           <a class="swish" href="${esc(p.swishAppUrl)}">${L('Öppna Swish', 'Open Swish')}</a>
           ${isMobile ? `<details class="muted" style="margin-top:12px"><summary>${L('Visa QR-kod', 'Show QR code')}</summary><div class="qr">${p.qrSvg}</div></details>` : ''}` : ''}

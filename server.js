@@ -211,8 +211,12 @@ const hadVerified = db.prepare('PRAGMA table_info(orders)').all().some((c) => c.
 addCols('orders', [['verified_at', 'TEXT'], ['verify_token', 'TEXT'], ['verify_mail_at', 'TEXT'], ['verify_mail_count', 'INTEGER NOT NULL DEFAULT 0']]);
 if (!hadVerified) db.exec('UPDATE orders SET verified_at = created_at'); // orders from before the upgrade count as confirmed
 if (!VERIFY) db.prepare('UPDATE orders SET verified_at = ? WHERE verified_at IS NULL').run(new Date().toISOString());
-// An order that counts: not cancelled and confirmed
-const LIVE = 'cancelled_at IS NULL AND verified_at IS NOT NULL';
+// 2.23.0: an order deleted by the organiser and an ended round are only marked, so they can be restored until the normal clean-up.
+// swish_changed_at: the Swish number was changed, so everyone who is asked to pay gets a warning.
+addCols('orders', [['deleted_at', 'TEXT']]);
+addCols('rounds', [['ended_at', 'TEXT'], ['swish_changed_at', 'TEXT']]);
+// An order that counts: not deleted, not cancelled and confirmed
+const LIVE = 'deleted_at IS NULL AND cancelled_at IS NULL AND verified_at IS NOT NULL';
 
 // v2.14.0: nr = internal arrival number (never shown, stable); num = the number people see, given when ordering closes
 const hadNum = db.prepare('PRAGMA table_info(orders)').all().some((c) => c.name === 'num');
@@ -422,7 +426,22 @@ const swishDigits = (n) => String(n).replace(/\D/g, '');
 const cleanSwish = (v) => clean(v, 20).replace(/[^\d+ ]/g, '').trim();
 const cleanEta = (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')) ? String(v) : '');
 const newToken = (bytes = 16) => crypto.randomBytes(bytes).toString('hex');
-const newPin = () => String(crypto.randomInt(0, 10000)).padStart(4, '0');
+const newPin = () => String(crypto.randomInt(0, 1000000)).padStart(6, '0'); // 2.23.0: six digits (older rounds keep their four)
+// 2.23.0: whoever manages a round sees only a hidden form of the orderers' addresses (at most the first two characters, never the whole local part)
+const maskEmail = (e) => {
+  const s = String(e || ''); const at = s.lastIndexOf('@');
+  return at < 1 ? '' : `${s.slice(0, Math.min(2, at - 1))}•••${s.slice(at)}`;
+};
+// Mail errors often quote the recipient: hide that address, and anything else that looks like one
+const hideAddresses = (text, own) => {
+  let t = String(text);
+  if (own) t = t.replace(new RegExp(own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), maskEmail(own));
+  return t.replace(/[^\s<>()\[\]",;:]+@[^\s<>()\[\]",;:]+/g, (m) => (m.includes('•••') ? m : maskEmail(m)));
+};
+// The same number written with +46 or 0046 is not a change
+const swishKey = (n) => String(n).replace(/[\s-]/g, '').replace(/^(\+46|0046)0?/, '0').replace(/\D/g, '');
+const swishWarning = (lang) => (lang === 'en' ? 'Note: the Swish number has been changed. Check with the organiser before you pay.'
+  : 'Obs! Swish-numret har ändrats. Kontrollera med arrangören innan du betalar.');
 const SLUG_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const newSlug = () => Array.from({ length: 6 }, () => SLUG_CHARS[crypto.randomInt(0, SLUG_CHARS.length)]).join('');
 const roundTitle = (r) => r.name || r.place_name;
@@ -478,8 +497,14 @@ const ROUND_SELECT = `SELECT r.*, p.name AS place_name, p.location_id, l.name AS
   p.phone AS place_phone, p.address AS place_address, p.url AS place_url, p.note AS place_note
   FROM rounds r JOIN places p ON p.id = r.place_id LEFT JOIN locations l ON l.id = p.location_id
   LEFT JOIN companies co ON co.id = r.company_id`;
-const getRoundBySlug = (slug) => db.prepare(`${ROUND_SELECT} WHERE r.slug = ?`).get(clean(slug, 12).toLowerCase());
-const getRoundById = (id) => db.prepare(`${ROUND_SELECT} WHERE r.id = ?`).get(id);
+// An ended round behaves as gone. Only the organiser's page, its login and the restore use getAnyRound.
+const getAnyRound = (slug) => db.prepare(`${ROUND_SELECT} WHERE r.slug = ?`).get(clean(slug, 12).toLowerCase());
+const getRoundBySlug = (slug) => { const r = getAnyRound(slug); return r && !r.ended_at ? r : undefined; };
+const getRoundById = (id) => db.prepare(`${ROUND_SELECT} WHERE r.id = ? AND r.ended_at IS NULL`).get(id);
+// A deleted order behaves as gone too
+const orderByToken = (t) => db.prepare('SELECT * FROM orders WHERE pay_token = ? AND deleted_at IS NULL').get(clean(t, 64));
+// The day an ended round or deleted order is removed for good (the clean-up counts from the round's date)
+const deleteOn = (r) => addDays(r.event_date, PURGE_DAYS + 1);
 const BY_NUM = 'ORDER BY (num IS NULL), num, nr';
 const ordersOf = (roundId) => db.prepare(`SELECT * FROM orders WHERE round_id = ? AND ${LIVE} ${BY_NUM}`).all(roundId);
 
@@ -497,7 +522,8 @@ function numberOrders(roundId) {
   })();
 }
 const numberIfClosed = (r) => { if (!r.is_open) numberOrders(r.id); };
-const allOrdersOf = (roundId) => db.prepare(`SELECT * FROM orders WHERE round_id = ? ${BY_NUM}`).all(roundId);
+const allOrdersOf = (roundId) => db.prepare(`SELECT * FROM orders WHERE round_id = ? AND deleted_at IS NULL ${BY_NUM}`).all(roundId);
+const deletedOrdersOf = (roundId) => db.prepare('SELECT * FROM orders WHERE round_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, nr DESC').all(roundId);
 
 function menuFor(placeId) {
   const options = db.prepare('SELECT id, kind, name, price, applies_to FROM place_options WHERE place_id = ? ORDER BY id').all(placeId)
@@ -515,7 +541,7 @@ function menuFor(placeId) {
 const optionFits = (o, itemId) => !o.appliesTo || o.appliesTo.includes(itemId);
 
 // Orders that take a place: everything not cancelled (also unconfirmed ones)
-const countActive = (roundId) => db.prepare('SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND cancelled_at IS NULL').get(roundId).n;
+const countActive = (roundId) => db.prepare('SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND deleted_at IS NULL AND cancelled_at IS NULL').get(roundId).n;
 function parseMax(v) {
   if (v === null || v === undefined || v === '') return { value: null };
   const n = toInt(v);
@@ -571,6 +597,8 @@ function manageRound(r) {
     mailOrders: Boolean(r.mail_orders),
     payRemindHours: r.pay_remind_hours,
     ordersMailedAt: r.orders_mailed_at,
+    swishChanged: Boolean(r.swish_changed_at),
+    deleteOn: deleteOn(r),
     link: `${PUBLIC_URL}/r/${r.slug}`,
     manageLink: `${PUBLIC_URL}/r/${r.slug}/admin`
   };
@@ -625,9 +653,14 @@ function sweepPhotos() {
   }
 }
 
-// Delete a round and all its orders (names, e-mails, prices, photos)
+// End a round: hidden from everyone, but kept until the clean-up so it can be restored
 function endRound(id) {
   countStats(id); // only does something if the round's date has passed and it is not yet counted
+  db.prepare('UPDATE rounds SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(new Date().toISOString(), id);
+}
+// Delete a round and all its orders (names, e-mails, prices, photos) for good
+function deleteRound(id) {
+  countStats(id); // (an ended round was counted, if due, when it was ended)
   for (const o of db.prepare('SELECT photo FROM orders WHERE round_id = ? AND photo IS NOT NULL').all(id)) dropPhoto(o.photo);
   db.transaction(() => {
     db.prepare('DELETE FROM orders WHERE round_id = ?').run(id);
@@ -675,8 +708,8 @@ function fetchErrorText(req, code) {
 
 app.put('/api/order/:token/photo', express.json({ limit: '900kb' }), async (req, res) => {
   if (!PHOTOS) return res.status(404).json({ error: T(req, 'Bilder är avstängda.', 'Photos are turned off.') });
-  const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
-  const r = o && db.prepare('SELECT * FROM rounds WHERE id = ?').get(o.round_id);
+  const o = orderByToken(req.params.token);
+  const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte.', 'Order not found.') });
   if (!r.is_open) return res.status(400).json({ error: T(req, 'Beställningen är stängd.', 'Ordering is closed.') });
   const b = req.body || {};
@@ -918,6 +951,7 @@ app.get('/guide/app', page('guide-app.html'));
 app.get('/aret', page('aret.html'));
 app.get('/photos/:file', (req, res) => {
   if (!PHOTO_FILE.test(req.params.file)) return res.status(404).end();
+  if (!db.prepare('SELECT 1 FROM orders o JOIN rounds r ON r.id = o.round_id WHERE o.photo = ? AND o.deleted_at IS NULL AND r.ended_at IS NULL').get(req.params.file)) return res.status(404).end();
   res.set({ 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" });
   res.type('jpg').sendFile(path.join(PHOTO_DIR, req.params.file), (e) => { if (e && !res.headersSent) res.status(404).end(); });
 });
@@ -937,7 +971,7 @@ app.get('/api/places', (req, res) => {
 });
 
 app.get('/api/rounds', (req, res) => {
-  const rounds = db.prepare(`${ROUND_SELECT} ORDER BY r.event_date, r.is_open DESC, r.created_at DESC`).all();
+  const rounds = db.prepare(`${ROUND_SELECT} WHERE r.ended_at IS NULL ORDER BY r.event_date, r.is_open DESC, r.created_at DESC`).all();
   const flags = {};
   const list = rounds.map((r) => publicRound({ ...r, name: tr.pick('round', r.id, 'name', r.name, langOf(req), flags) }));
   // 2.18.0: open Signal group invitations (from Signal webhooks) for the start page; the page filters them by location/company
@@ -950,7 +984,7 @@ app.post('/api/rounds', async (req, res) => {
   const now = Date.now();
   const recent = (createLog.get(req.ip) || []).filter((t) => t > now - 3600000);
   if (recent.length >= 5) return res.status(429).json({ error: 'Du har startat många rundor den senaste timmen. Vänta lite.' });
-  if (db.prepare('SELECT COUNT(*) AS n FROM rounds').get().n >= MAX_ACTIVE_ROUNDS) {
+  if (db.prepare('SELECT COUNT(*) AS n FROM rounds WHERE ended_at IS NULL').get().n >= MAX_ACTIVE_ROUNDS) {
     return res.status(429).json({ error: 'För många aktiva rundor just nu.' });
   }
 
@@ -1091,7 +1125,7 @@ function countStats(roundId) {
   })();
 }
 function countPastRounds() {
-  for (const { id } of db.prepare('SELECT id FROM rounds WHERE stats_at IS NULL AND event_date < ?').all(todayStr())) {
+  for (const { id } of db.prepare('SELECT id FROM rounds WHERE ended_at IS NULL AND stats_at IS NULL AND event_date < ?').all(todayStr())) {
     try { countStats(id); } catch (e) { console.error('Statistik:', e.message); }
   }
 }
@@ -1281,7 +1315,7 @@ const VERIFY_MAX_MAILS = 6; // per order and address
 async function sendVerify(id) {
   const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
   const r = o && getRoundById(o.round_id);
-  if (!o || !r || o.verified_at) return false;
+  if (!o || !r || o.verified_at || o.deleted_at) return false;
   db.prepare('UPDATE orders SET verify_mail_at = ?, verify_mail_count = verify_mail_count + 1 WHERE id = ?').run(new Date().toISOString(), o.id);
   try {
     await sendMail({ to: o.email, ...verifyMail(o, r) });
@@ -1296,7 +1330,7 @@ async function sendVerify(id) {
 function sendPayNow(id) {
   const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
   const r = row && getRoundById(row.round_id);
-  if (!row || !r || r.pay_mode !== 'before' || !mailConfigured || row.pay_mail_at) return;
+  if (!row || !r || row.deleted_at || r.pay_mode !== 'before' || !mailConfigured || row.pay_mail_at) return;
   payMail(row, r, '')
     .then((m) => sendMail({ to: row.email, subject: m.subject, text: m.text, html: m.html, attachments: m.attachments }))
     .then(() => db.prepare('UPDATE orders SET pay_mail_at = ? WHERE id = ?').run(new Date().toISOString(), row.id))
@@ -1356,7 +1390,6 @@ app.post('/api/rounds/:slug/orders', async (req, res) => {
 });
 
 // ---------- Edit / cancel own order (link shown after ordering; works while the round is open) ----------
-const orderByToken = (t) => db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(t, 64));
 function ownOrderView(o, r, lang) {
   const flags = {};
   const shown = locOrder(o, r.place_id, lang, flags);
@@ -1405,7 +1438,7 @@ app.post('/api/rounds/:slug/code', (req, res) => {
   if (f && f.until > Date.now()) return res.status(429).json({ error: T(req, 'För många felaktiga koder. Försök igen om en stund.', 'Too many wrong codes. Try again in a while.') });
   const r = getRoundBySlug(req.params.slug);
   const code = String(req.body.code || '').replace(/\D/g, '');
-  const o = r && r.is_open && code.length === 6 ? db.prepare('SELECT pay_token, code FROM orders WHERE round_id = ? AND code = ?').get(r.id, code) : null;
+  const o = r && r.is_open && code.length === 6 ? db.prepare('SELECT pay_token, code FROM orders WHERE round_id = ? AND code = ? AND deleted_at IS NULL').get(r.id, code) : null;
   if (!o) {
     const n = (f && (f.until === 0 || f.until > Date.now()) ? f.n : 0) + 1; // a finished lock starts counting again
     codeFails.set(req.ip, { n, until: n >= 5 ? Date.now() + 15 * 60000 : 0 });
@@ -1440,7 +1473,7 @@ function verifyView(order, round, lang) {
     notify: notifyView(order, round)
   };
 }
-const orderByVerify = (t) => { const v = clean(t, 64); return /^[a-f0-9]{32}$/.test(v) ? db.prepare('SELECT * FROM orders WHERE verify_token = ?').get(v) : undefined; };
+const orderByVerify = (t) => { const v = clean(t, 64); return /^[a-f0-9]{32}$/.test(v) ? db.prepare('SELECT * FROM orders WHERE verify_token = ? AND deleted_at IS NULL').get(v) : undefined; };
 const VERIFY_GONE = (req) => T(req, 'Länken gäller inte (längre). Rundan kan vara avslutad eller adressen ändrad.', "This link isn't valid (any more). The round may have ended or the address was changed.");
 app.get('/api/verify/:token', (req, res) => {
   const o = orderByVerify(req.params.token);
@@ -1523,7 +1556,7 @@ app.post('/api/create-pin', (req, res) => {
 const notifyLabel = (o, L) => `${M(L, 'Avisering', 'Notification')} – ${chosen(o).filter((e) => !e.f && e.p > 0).map((e) => { const c = channelById(e.c); return c ? (L === 'en' && c.nameEn ? c.nameEn : c.name) : ''; }).filter(Boolean).join(', ')}`;
 // Payment page data (link from the payment mail)
 app.get('/api/pay/:token', async (req, res) => {
-  const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
+  const o = orderByToken(req.params.token);
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: 'Betalningen hittades inte. Rundan kan vara avslutad.' });
   if (!o.verified_at) return res.status(400).json({ error: T(req, 'Bekräfta beställningen via mejlet först.', 'Confirm the order from the e-mail first.') });
@@ -1541,7 +1574,8 @@ app.get('/api/pay/:token', async (req, res) => {
     orderText: orderTextFull(ol), amount: sw.amount, estimated: o.total_price, paid: mo.isPaid || o.cancelled_at != null,
     food: mo.food, share: mo.share, sharedLabel: rl.shared_label, alreadyPaid: mo.paid, owed: mo.owed,
     fee: mo.fee, feeLabel: mo.fee ? notifyLabel(o, langOf(req)) : '',
-    swishNumber: r.swish_number, swishMessage: sw.message, swishAppUrl: sw.appUrl, qrSvg
+    swishNumber: r.swish_number, swishMessage: sw.message, swishAppUrl: sw.appUrl, qrSvg,
+    swishChanged: Boolean(r.swish_changed_at)
   });
 });
 
@@ -1569,7 +1603,7 @@ function setNotify(o, r, req, res, viewOf) {
   res.json(viewOf(db.prepare('SELECT * FROM orders WHERE id = ?').get(o.id)));
 }
 app.patch('/api/answer/:token/notify', (req, res) => {
-  const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
+  const o = orderByToken(req.params.token);
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: T(req, 'Beställningen hittades inte. Rundan kan vara avslutad.', 'Order not found. The round may have ended.') });
   setNotify(o, r, req, res, (x) => answerView(x, r, langOf(req)));
@@ -1581,13 +1615,13 @@ app.patch('/api/verify/:token/notify', (req, res) => {
   setNotify(o, r, req, res, (x) => verifyView(x, r, langOf(req)));
 });
 app.get('/api/answer/:token', (req, res) => {
-  const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
+  const o = orderByToken(req.params.token);
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: 'Beställningen hittades inte. Rundan kan vara avslutad.' });
   res.json(answerView(o, r, langOf(req)));
 });
 app.post('/api/answer/:token', (req, res) => {
-  const o = db.prepare('SELECT * FROM orders WHERE pay_token = ?').get(clean(req.params.token, 64));
+  const o = orderByToken(req.params.token);
   const r = o && getRoundById(o.round_id);
   if (!o || !r) return res.status(404).json({ error: 'Beställningen hittades inte. Rundan kan vara avslutad.' });
   if (!r.is_open) return res.status(400).json({ error: `Beställningen är redan stängd – kontakta ${r.creator_name}.` });
@@ -1600,7 +1634,7 @@ app.post('/api/answer/:token', (req, res) => {
 
 // ---------- Round management (round PIN or site admin) ----------
 app.post('/api/rounds/:slug/login', (req, res) => {
-  const r = getRoundBySlug(req.params.slug);
+  const r = getAnyRound(req.params.slug); // also an ended round, so it can be restored
   if (!r) return res.status(404).json({ error: 'Sambeställningen finns inte (längre).' });
   if (!pinOk(req, res, r.pin, r.id)) return;
   roundFails.delete(r.id);
@@ -1684,18 +1718,30 @@ app.post('/api/rounds/:slug/mail/fee', requireRound, async (req, res) => {
     res.json({ ok: true, total, sentAt: getRoundById(req.round.id).fee_mail_at });
   } catch (e) { res.status(502).json({ error: 'Mejlet kunde inte skickas: ' + e.message }); }
 });
-app.get('/api/rounds/:slug/manage', requireRound, async (req, res) => {
+app.get('/api/rounds/:slug/manage', async (req, res) => {
+  const any = getAnyRound(req.params.slug);
+  if (any && any.ended_at && canManage(req, any)) { // only what is needed to offer the restore
+    return res.json({ ended: true, round: { title: roundTitle(any), slug: any.slug, endedAt: any.ended_at, deleteOn: deleteOn(any),
+      orderCount: db.prepare('SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND deleted_at IS NULL').get(any.id).n } });
+  }
+  if (any && any.ended_at) return res.status(401).json({ error: 'Ange rundans PIN-kod.' });
+  let passed = false;
+  requireRound(req, res, () => { passed = true; });
+  if (!passed) return;
+  const admin = isAdmin(req); // only the site admin sees whole addresses
   res.json({
     mailConfigured,
     feeBox: await feeBoxFor(req.round),
     round: manageRound(req.round),
     orders: (() => { const sh = sharesFor(req.round.id); return allOrdersOf(req.round.id).map((o) => ({ ...money(o, sh),
-      order_number: o.num, ref: o.nr, size_text: o.size_text, notify_channel: chosen(o).map((e) => (channelById(e.c) || {}).name).filter(Boolean).join(', ') || null, notify_failed: chosen(o).some((e) => e.f), customer_name: o.customer_name, email: o.email, item_name: o.item_name,
+      order_number: o.num, ref: o.nr, size_text: o.size_text, notify_channel: chosen(o).map((e) => (channelById(e.c) || {}).name).filter(Boolean).join(', ') || null, notify_failed: chosen(o).some((e) => e.f), customer_name: o.customer_name, email: admin ? o.email : maskEmail(o.email), item_name: o.item_name,
       addons_text: o.addons_text, removals_text: o.removals_text, extras_text: o.extras_text, extras: JSON.parse(o.extras || '[]'),
       updated_at: o.updated_at, total_price: o.total_price,
       final_price: o.final_price, paid_amount: o.paid_amount, food_mail_at: o.food_mail_at, pay_mail_at: o.pay_mail_at, created_at: o.created_at,
       confirmed_at: o.confirmed_at, verified_at: o.verified_at, cancelled_at: o.cancelled_at, reminder_mail_at: o.reminder_mail_at, pay_remind_at: o.pay_remind_at
-    })); })()
+    })); })(),
+    deleted: deletedOrdersOf(req.round.id).map((o) => ({ ref: o.nr, order_number: o.num, customer_name: o.customer_name, item_name: o.item_name,
+      total_price: o.total_price, paid_amount: o.paid_amount, deleted_at: o.deleted_at }))
   });
 });
 
@@ -1708,6 +1754,7 @@ app.patch('/api/rounds/:slug', requireRound, (req, res) => {
     const n = cleanSwish(b.swishNumber);
     if (swishDigits(n).length < 8) return res.status(400).json({ error: 'Ange ett giltigt Swish-nummer.' });
     set.swish_number = n;
+    if (r.swish_number && swishKey(n) !== swishKey(r.swish_number)) set.swish_changed_at = new Date().toISOString(); // stays for the rest of the round
   }
   if ('foodEta' in b) set.food_eta = cleanEta(b.foodEta);
   if ('closeAt' in b && !(b.closeAt && r.close_at && Date.parse(b.closeAt) === Date.parse(r.close_at))) {
@@ -1788,8 +1835,20 @@ app.post('/api/rounds/:slug/end', requireRound, (req, res) => {
   endRound(req.round.id);
   res.json({ ok: true });
 });
+// 2.23.0: bring an ended round back (round PIN or site admin)
+app.post('/api/rounds/:slug/restore', (req, res) => {
+  const r = getAnyRound(req.params.slug);
+  if (!r) return res.status(404).json({ error: 'Sambeställningen finns inte (längre).' });
+  if (!canManage(req, r)) return res.status(401).json({ error: 'Ange rundans PIN-kod.' });
+  if (r.ended_at) {
+    db.prepare('UPDATE rounds SET ended_at = NULL WHERE id = ?').run(r.id);
+    // A reminder that fell due while the round was ended is not sent for food on a day that has passed
+    if (r.reminder_at && !r.reminder_sent_at && r.event_date < todayStr()) db.prepare('UPDATE rounds SET reminder_at = NULL WHERE id = ?').run(r.id);
+  }
+  res.json({ ok: true });
+});
 
-const findOrder = (r, nr) => db.prepare('SELECT * FROM orders WHERE round_id = ? AND nr = ?').get(r.id, toInt(nr));
+const findOrder = (r, nr) => db.prepare('SELECT * FROM orders WHERE round_id = ? AND nr = ? AND deleted_at IS NULL').get(r.id, toInt(nr));
 
 app.patch('/api/rounds/:slug/orders/:nr/paid', requireRound, (req, res) => {
   // Ticking "Swishat" records what they owe right now; a later shared cost or price change leaves a remainder
@@ -1805,12 +1864,12 @@ app.patch('/api/rounds/:slug/orders/:nr/price', requireRound, (req, res) => {
   const raw = req.body.price;
   const price = raw === null || raw === '' || raw === undefined ? null : toInt(raw);
   if (price !== null && (Number.isNaN(price) || price < 0 || price > 100000)) return res.status(400).json({ error: 'Ogiltigt pris.' });
-  db.prepare('UPDATE orders SET final_price = ? WHERE round_id = ? AND nr = ?').run(price, req.round.id, toInt(req.params.nr));
+  db.prepare('UPDATE orders SET final_price = ? WHERE round_id = ? AND nr = ? AND deleted_at IS NULL').run(price, req.round.id, toInt(req.params.nr));
   res.json({ ok: true });
 });
 
 app.patch('/api/rounds/:slug/orders/:nr/restore', requireRound, (req, res) => {
-  db.prepare('UPDATE orders SET cancelled_at = NULL WHERE round_id = ? AND nr = ?').run(req.round.id, toInt(req.params.nr));
+  db.prepare('UPDATE orders SET cancelled_at = NULL WHERE round_id = ? AND nr = ? AND deleted_at IS NULL').run(req.round.id, toInt(req.params.nr));
   numberIfClosed(req.round);
   res.json({ ok: true });
 });
@@ -1824,10 +1883,20 @@ app.patch('/api/rounds/:slug/orders/:nr/approve', requireRound, (req, res) => {
   res.json({ ok: true });
 });
 
+// Delete = mark. The order keeps its number, code and photo, and can be restored until the clean-up.
 app.delete('/api/rounds/:slug/orders/:nr', requireRound, (req, res) => {
-  const gone = db.prepare('SELECT photo FROM orders WHERE round_id = ? AND nr = ?').get(req.round.id, toInt(req.params.nr));
-  if (gone) dropPhoto(gone.photo);
-  db.prepare('DELETE FROM orders WHERE round_id = ? AND nr = ?').run(req.round.id, toInt(req.params.nr));
+  db.prepare('UPDATE orders SET deleted_at = ? WHERE round_id = ? AND nr = ? AND deleted_at IS NULL').run(new Date().toISOString(), req.round.id, toInt(req.params.nr));
+  res.json({ ok: true });
+});
+app.patch('/api/rounds/:slug/orders/:nr/undelete', requireRound, (req, res) => {
+  const r = req.round;
+  const o = db.prepare('SELECT * FROM orders WHERE round_id = ? AND nr = ? AND deleted_at IS NOT NULL').get(r.id, toInt(req.params.nr));
+  if (!o) return res.status(404).json({ error: 'Beställningen finns inte.' });
+  if (!o.cancelled_at && r.max_orders && countActive(r.id) >= r.max_orders) {
+    return res.status(400).json({ error: T(req, `Rundan är full (${r.max_orders} beställningar). Höj maxantalet för att återställa.`, `The round is full (${r.max_orders} orders). Raise the maximum to restore.`) });
+  }
+  db.prepare('UPDATE orders SET deleted_at = NULL WHERE id = ?').run(o.id);
+  numberIfClosed(r);
   res.json({ ok: true });
 });
 
@@ -2045,6 +2114,7 @@ async function payMail(order, round, extra, isReminder = false) {
     `${tag(o)}${orderTextFull(o)}`,
     ...parts.map(([a, b]) => `  ${a}: ${b}`),
     ...(changed ? [`(${changedTxt})`] : []),
+    ...(round.swish_changed_at ? ['', swishWarning(L)] : []),
     '', `${M(L, 'Swisha till', 'Swish to')}: ${r.swish_number}`, `${M(L, 'Meddelande', 'Message')}: ${sw.message}`, '',
     `${M(L, 'QR-kod och Swish-knapp', 'QR code and Swish button')}: ${payLink}`,
     ...(extra ? ['', extra] : []), '', M(L, 'Tack!', 'Thanks!')
@@ -2055,6 +2125,7 @@ async function payMail(order, round, extra, isReminder = false) {
     ${orderBox(o)}
     ${parts.length ? `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 6px;font-size:14px;color:#5b6570">
       ${parts.map(([a, b]) => `<tr><td style="padding:2px 16px 2px 0">${escHtml(a)}</td><td style="padding:2px 0;text-align:right">${escHtml(b)}</td></tr>`).join('')}</table>` : ''}
+    ${round.swish_changed_at ? `<div style="margin:12px 0;padding:10px 14px;border:2px solid #f53b57;border-radius:8px;font-weight:700">${escHtml(swishWarning(L))}</div>` : ''}
     <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:6px 0 4px;font-size:15px">
       <tr><td style="padding:3px 16px 3px 0;color:#5b6570">${M(L, 'Belopp', 'Amount')}</td>
           <td style="padding:3px 0;font-family:${SLAB};font-weight:700;font-size:22px">${sw.amount} kr</td></tr>
@@ -2161,7 +2232,7 @@ async function sendChannels(r, orders, both) {
   return { rest: orders, viaChannel, fellBack, pushed };
 }
 
-async function sendBatch(orders, build, stampCol) {
+async function sendBatch(orders, build, stampCol, hide) {
   const result = { sent: 0, failed: [], skipped: 0 };
   for (const o of orders) {
     if (!o.email) { result.skipped += 1; continue; }
@@ -2172,7 +2243,7 @@ async function sendBatch(orders, build, stampCol) {
       result.sent += 1;
     } catch (e) {
       console.error(`Mejl till #${o.nr} misslyckades:`, e.message);
-      result.failed.push(`#${o.nr} ${o.customer_name}: ${e.message}`);
+      result.failed.push(`#${o.nr} ${o.customer_name}: ${hide ? hideAddresses(e.message, o.email) : e.message}`);
     }
   }
   return result;
@@ -2202,7 +2273,7 @@ app.post('/api/rounds/:slug/mail/food', requireRound, async (req, res) => {
   try {
     const both = await tr.once(extra);
     const ch = await sendChannels(r, ordersOf(r.id), both);
-    const out = await sendBatch(ch.rest, (o) => foodMail(o, r, both), 'food_mail_at');
+    const out = await sendBatch(ch.rest, (o) => foodMail(o, r, both), 'food_mail_at', !isAdmin(req));
     await autoFeeMail(r.id);
     res.json({ ...out, viaChannel: ch.viaChannel, pushed: ch.pushed, fellBack: ch.fellBack });
   } finally { sendingRounds.delete(r.id); }
@@ -2217,21 +2288,21 @@ app.post('/api/rounds/:slug/mail/pay', requireRound, async (req, res) => {
   try {
     const sh = sharesFor(r.id);
     const both = await tr.once(extra);
-    res.json(await sendBatch(ordersOf(r.id).filter((o) => money(o, sh).outstanding > 0), (o) => payMail(o, r, both[o.lang === 'en' ? 'en' : 'sv']), 'pay_mail_at'));
+    res.json(await sendBatch(ordersOf(r.id).filter((o) => money(o, sh).outstanding > 0), (o) => payMail(o, r, both[o.lang === 'en' ? 'en' : 'sv']), 'pay_mail_at', !isAdmin(req)));
   } finally { sendingRounds.delete(r.id); }
 });
 
-async function sendReminders(r) {
+async function sendReminders(r, hide) {
   db.prepare('UPDATE rounds SET reminder_sent_at = ? WHERE id = ?').run(new Date().toISOString(), r.id);
   const fresh = getRoundById(r.id);
-  return sendBatch(ordersOf(r.id), (o) => reminderMail(o, fresh), 'reminder_mail_at');
+  return sendBatch(ordersOf(r.id), (o) => reminderMail(o, fresh), 'reminder_mail_at', hide);
 }
 
 app.post('/api/rounds/:slug/mail/reminder', requireRound, async (req, res) => {
   if (!mailGuard(req, res)) return;
   const r = req.round;
   sendingRounds.add(r.id);
-  try { res.json(await sendReminders(r)); } finally { sendingRounds.delete(r.id); }
+  try { res.json(await sendReminders(r, !isAdmin(req))); } finally { sendingRounds.delete(r.id); }
 });
 
 // Order list to the creator, on demand
@@ -2456,7 +2527,10 @@ app.get('/api/admin/overview', requireAdmin, (req, res) => {
       .map((s) => ({ ...s, applies_to: s.applies_to ? JSON.parse(s.applies_to) : null })),
     options: db.prepare('SELECT id, place_id, kind, name, price, applies_to FROM place_options ORDER BY kind, id').all()
       .map((o) => ({ ...o, applies_to: o.applies_to ? JSON.parse(o.applies_to) : null })),
-    rounds: db.prepare(`${ROUND_SELECT} ORDER BY r.created_at DESC`).all().map(manageRound)
+    rounds: db.prepare(`${ROUND_SELECT} WHERE r.ended_at IS NULL ORDER BY r.created_at DESC`).all().map(manageRound),
+    endedRounds: db.prepare(`${ROUND_SELECT} WHERE r.ended_at IS NOT NULL ORDER BY r.ended_at DESC`).all().map((r) => ({ id: r.id, slug: r.slug, title: roundTitle(r), placeId: r.place_id,
+      creatorName: r.creator_name, eventDate: r.event_date, endedAt: r.ended_at, deleteOn: deleteOn(r),
+      orderCount: db.prepare('SELECT COUNT(*) AS n FROM orders WHERE round_id = ? AND deleted_at IS NULL').get(r.id).n }))
   });
 });
 
@@ -2498,9 +2572,11 @@ app.patch('/api/admin/places/:id', requireAdmin, (req, res) => {
 
 app.delete('/api/admin/places/:id', requireAdmin, (req, res) => {
   const id = toInt(req.params.id);
-  if (db.prepare('SELECT 1 FROM rounds WHERE place_id = ?').get(id)) {
+  if (db.prepare('SELECT 1 FROM rounds WHERE place_id = ? AND ended_at IS NULL').get(id)) {
     return res.status(400).json({ error: 'Stället används i en aktiv runda.' });
   }
+  // Ended rounds from this place cannot be restored without it, so they are removed for good
+  for (const x of db.prepare('SELECT id FROM rounds WHERE place_id = ?').all(id)) deleteRound(x.id);
   db.prepare('DELETE FROM places WHERE id = ?').run(id);
   res.json({ ok: true });
 });
@@ -2892,7 +2968,7 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Okänd adress.' }))
 // Optional: one payment reminder per unpaid order, pay_remind_hours after its payment mail
 async function autoPayRemind() {
   if (!mailConfigured) return;
-  const rounds = db.prepare(`${ROUND_SELECT} WHERE r.pay_remind_hours > 0`).all();
+  const rounds = db.prepare(`${ROUND_SELECT} WHERE r.pay_remind_hours > 0 AND r.ended_at IS NULL`).all();
   for (const r of rounds) {
     if (sendingRounds.has(r.id)) continue;
     const cutoff = new Date(Date.now() - r.pay_remind_hours * 3600000).toISOString();
@@ -2909,7 +2985,7 @@ async function autoPayRemind() {
 
 async function autoRemind() {
   if (!mailConfigured) return;
-  const due = db.prepare('SELECT id FROM rounds WHERE reminder_at IS NOT NULL AND reminder_sent_at IS NULL AND reminder_at <= ?').all(new Date().toISOString());
+  const due = db.prepare('SELECT id FROM rounds WHERE ended_at IS NULL AND reminder_at IS NOT NULL AND reminder_sent_at IS NULL AND reminder_at <= ?').all(new Date().toISOString());
   for (const { id } of due) {
     if (sendingRounds.has(id)) continue;
     const r = getRoundById(id);
@@ -2924,7 +3000,7 @@ async function autoRemind() {
 }
 
 function autoClose() {
-  const due = db.prepare('SELECT id FROM rounds WHERE is_open = 1 AND close_at IS NOT NULL AND close_at <= ?').all(new Date().toISOString());
+  const due = db.prepare('SELECT id FROM rounds WHERE ended_at IS NULL AND is_open = 1 AND close_at IS NOT NULL AND close_at <= ?').all(new Date().toISOString());
   for (const { id } of due) {
     db.prepare('UPDATE rounds SET is_open = 0 WHERE id = ?').run(id);
     numberOrders(id);
@@ -2940,7 +3016,7 @@ function autoPurge() {
   // Counted from the round's date, so a round set up weeks ahead isn't deleted early
   const cutoff = addDays(todayStr(), -PURGE_DAYS);
   for (const { id, slug } of db.prepare('SELECT id, slug FROM rounds WHERE event_date < ?').all(cutoff)) {
-    endRound(id);
+    deleteRound(id);
     console.log(`Rensning: runda ${slug} (mer än ${PURGE_DAYS} dagar efter datumet) raderad.`);
   }
   const favCut = new Date(Date.now() - FAVORITE_DAYS * 86400000).toISOString();

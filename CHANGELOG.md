@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.23.0 – 2026-12-05
+- **Hidden e-mail addresses.** The organiser sees only a hidden form (`an•••@firma.se`), also in mail errors. A logged-in site admin sees whole addresses.
+- **Swish number warning.** If the number is changed during a round, the payment page, payment mails and the pay-when-ordering view warn the payer.
+- **Organiser PIN has 6 digits** for new rounds. Existing rounds keep 4.
+- **Undo.** A deleted order and an ended round are hidden but kept, and can be restored by the organiser or the site admin until the clean-up (`PURGE_DAYS` after the round's date).
+- Deleting a place now also removes its ended rounds for good.
+- A reminder that fell due while a round was ended is not sent after a restore if the food date has passed.
+- Optional guide: Authelia in front of the admin pages (README, docs, `deploy/sammat.caddy`).
+- The database gets new columns at start. No new `.env` settings.
+
 ## 2.22.0 – 2026-12-04
 - **Admin password instead of the admin PIN.** At least 12 characters, chosen in `/admin`, stored as a scrypt hash. `ADMIN_PIN` works until a password is chosen.
 - **Reset:** `podman exec sammat node reset-password.js` writes a new password to the container log.

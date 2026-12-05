@@ -7,5 +7,14 @@ sammat.example.com {
 		Referrer-Policy "same-origin"
 		-Server
 	}
+
+	# OPTIONAL: Authelia as an extra lock in front of the admin pages (see README).
+	# SamMat's own admin password stays as a second lock. Remove the # signs to use it,
+	# and change authelia:9091 to where your Authelia listens.
+	# @sammat_admin path /admin /admin/* /admin.html /api/admin/*
+	# forward_auth @sammat_admin authelia:9091 {
+	# 	uri /api/authz/forward-auth
+	# }
+
 	reverse_proxy 127.0.0.1:8102
 }

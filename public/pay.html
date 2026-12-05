@@ -36,6 +36,7 @@
           ${o.food !== o.estimated ? `<div class="muted">${L(`Justerat efter kvittot – menypriset var ${o.estimated} kr.`, `Adjusted to the receipt – the menu price was ${o.estimated} kr.`)}</div>` : ''}
           <div class="muted" style="margin-top:4px">${L('Till', 'To')}: ${esc(o.swishNumber)} · ${L('Meddelande', 'Message')}: ”${esc(o.swishMessage)}”</div>
         </div>
+        ${o.paid ? '' : swishChangedBox(o.swishChanged)}
         ${o.paid ? `<p class="muted">${L('Den här beställningen är markerad som betald.', 'This order is marked as paid.')}</p>` : `
           ${isMobile ? '' : `<div class="qr">${o.qrSvg}</div><p class="muted center">${L('Skanna med Swish-appen', 'Scan with the Swish app')}</p>`}
           <a class="swish" href="${esc(o.swishAppUrl)}">${L('Öppna Swish', 'Open Swish')}</a>

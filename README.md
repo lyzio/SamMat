@@ -9,7 +9,7 @@ Folk beställer själva utan konto, du får en färdig orderlista till restauran
 
 ## Funktioner
 
-- **Vem som helst startar en runda** och får en länk att dela och en slumpad 4-siffrig PIN att hantera den med. Flera rundor kan pågå samtidigt.
+- **Vem som helst startar en runda** och får en länk att dela och en slumpad 6-siffrig PIN att hantera den med. Flera rundor kan pågå samtidigt.
 - **Ingen inloggning för att beställa**: namn, e-post, rätt, tillval och bortval. Varje beställning blir en lapp på beställningssidan.
 - **Polaroid**: lägg till en bild på din lapp, uppladdad eller som länk. Lappen blir en polaroid med gammal filmkänsla, och den följer med i betalningsmejlet som ett minne, i vykortsformat (hagaki, 100 × 148 mm, 300 dpi) så att den går att skriva ut. Länkade bilder (JPG, GIF eller PNG) hämtas en gång och sparas som uppladdade. Den som inte valde någon bild får en post-it i mejlet i stället.
 - **Dricka med antal**: dryck läggs till med +/−. På orderlistan samlas den längst ner, eftersom alla hämtar sin dryck själva.
@@ -39,7 +39,9 @@ Folk beställer själva utan konto, du får en färdig orderlista till restauran
 - **Admin** (`/admin`, eget lösenord): ställen, menyer, tillval/bortval och översikt över alla rundor. Klistra in en hel meny på en gång, och lägg in telefon, adress och menylänk per ställe.
 - **Svenska och engelska**: SV/EN-knapp på alla sidor. Mejlen kommer på mottagarens språk.
 - **Backup**: en säkerhetskopia per dygn i `data/backups/`, sparas i 7 dagar.
-- **Rensar efter sig**: när en runda avslutas raderas namn och e-post på riktigt. Gamla rundor rensas automatiskt.
+- **Ångra**: en borttagen beställning eller avslutad runda kan återställas av arrangören eller admin tills rundan rensas.
+- **Skyddade uppgifter**: arrangören ser bara en dold form av e-postadresserna (`an•••@firma.se`), och byts Swish-numret ser de som ska betala en varning.
+- **Rensar efter sig**: rundor raderas på riktigt, med namn och e-post, `PURGE_DAYS` dagar efter sitt datum.
 
 ## Installera
 
@@ -179,11 +181,43 @@ Allt ligger i `server.js` (Express + better-sqlite3 + nodemailer) och `public/` 
 - Admin skyddas av ett lösenord (minst 12 tecken, sparat som scrypt-hash). Efter 5 fel per IP spärras det i 15 minuter. Den som kan läsa serverloggen kan läsa ett återställt lösenord.
 - PIN-koderna är korta. Efter 10 fel per IP eller 20 per runda spärras inloggningen i 15 minuter. De skyddar enskilda rundor, inget mer.
 - Högst 5 nya rundor per IP och timme.
-- Avslutade rundor raderas med `secure_delete` och WAL-checkpoint, så att namn och e-post inte ligger kvar i filen.
+- Avslutade rundor och borttagna beställningar döljs men sparas för att kunna återställas. Vid rensningen (`PURGE_DAYS`) raderas de med `secure_delete` och WAL-checkpoint, så att namn och e-post inte ligger kvar i filen.
+- Rundor från 2.23.0 får en 6-siffrig PIN (äldre behåller 4). Den som har PIN-koden ser inte hela e-postadresser; det gör bara inloggad admin.
 - "Kom ihåg" är opt-in. E-posten sparas som HMAC med ett slumpat salt per installation, och uppslag kräver både e-post och namn.
 - Anonym statistik: datum, ställe, rätt/dryck och antal. Inga personuppgifter och ingen koppling till person eller beställning. Sparas tills vidare, kan stängas av i `/admin`.
 - Notis om nya rundor: telefonens notisadress, filtret och språket sparas. Raderas vid avstängning, "Glöm mig", död adress eller efter `FAVORITE_DAYS` utan att appen öppnats. Admin kan stänga av funktionen.
 - Inga externa resurser: typsnitten (Bangers, Bitter och Nunito Sans via `@fontsource`) serveras lokalt.
+
+## Valfritt: Authelia framför admin
+
+Det här behövs inte. Kör du redan [Authelia](https://www.authelia.com/integration/proxies/caddy/) kan du lägga den som ett extra lås framför admin. SamMats adminlösenord finns kvar som andra lås. Kräver Caddy 2.5.1 eller senare.
+
+1. **Caddy:** avkommentera blocket i `deploy/sammat.caddy`. Det skickar bara adminadresserna till Authelia:
+
+```
+@sammat_admin path /admin /admin/* /admin.html /api/admin/*
+forward_auth @sammat_admin authelia:9091 {
+	uri /api/authz/forward-auth
+}
+```
+
+2. **Authelia:** lägg till en regel för SamMats domän. Låt den gälla hela domänen, utan `resources`: Caddy har redan valt ut adresserna, och Authelias `resources` skiljer på stora och små bokstäver, vilket SamMat inte gör.
+
+```yaml
+access_control:
+  rules:
+    - domain: 'sammat.example.com'
+      policy: 'two_factor'
+```
+
+Reglerna prövas uppifrån och ned och den första som passar gäller, så ingen tidigare regel (t.ex. en `bypass` med jokertecken) får träffa SamMat. Domänen måste också täckas av en post under `session.cookies`.
+
+3. **Kontrollera:** öppna `/admin`, `/ADMIN` och `/admin.html` i ett privat fönster. Alla ska leda till Authelia, medan startsidan öppnas som vanligt.
+
+Tänk på:
+- Appens port får inte gå att nå förbi Caddy (behåll `127.0.0.1:8102:3000` eller ett internt nätverk), annars går det att gå runt Authelia.
+- Fältet för adminlösenordet när man startar en **testrunda** på startsidan ligger inte bakom Authelia. Det skyddas av lösenordet och spärren efter 5 fel.
+- Går Authelia-sessionen ut medan `/admin` är öppen, ladda om sidan.
 
 ## Licens
 
